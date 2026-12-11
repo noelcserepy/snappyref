@@ -544,8 +544,8 @@ impl BoardLifecycle<'_> {
     }
 
     /// Deletion is allowed only while at least one other Board would remain.
-    pub(crate) fn can_delete_boards(&self) -> bool {
-        Self::allows_delete(self.editing.documents.summaries().len())
+    pub(crate) fn can_delete_boards(boards: &[crate::data::BoardSummary]) -> bool {
+        Self::allows_delete(boards.len())
     }
 
     fn allows_delete(board_count: usize) -> bool {

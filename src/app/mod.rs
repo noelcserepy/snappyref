@@ -1285,8 +1285,9 @@ impl eframe::App for SnappyRefApp {
         if let Some(error) = self.board_editing.persistence.take_error() {
             self.status = error;
         }
-        let can_delete_boards = self.board_lifecycle().can_delete_boards();
         let board_summaries = self.board_editing.documents.summaries();
+        let can_delete_boards =
+            crate::active_board::lifecycle::BoardLifecycle::can_delete_boards(board_summaries);
         let about = self.updates.about_view();
         let semantic_search = self.semantic_search_settings_status();
         let always_on_top_before = self.settings.always_on_top;
