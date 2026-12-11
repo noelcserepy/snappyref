@@ -3364,6 +3364,10 @@ fn inspect_search_keyboard_placement_writes_artifact() {
             .is_some_and(|b| b.center().distance(egui::pos2(180.0, 100.0)) < 0.1),
     );
     scenario.capture_screen("screen-005-all-results-following-cursor", &mut harness);
+    // First Escape cancels the provisional batch; second closes the search overlay
+    // so board Redo is no longer guarded by the open overlay.
+    harness.key_press(egui::Key::Escape);
+    harness.step();
     harness.key_press(egui::Key::Escape);
     harness.step();
     harness.key_press_modifiers(
