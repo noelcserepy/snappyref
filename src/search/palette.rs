@@ -1,8 +1,7 @@
-use super::selection::SearchSelection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -30,50 +29,6 @@ const CHROME_CELL_SIZE: egui::Vec2 = egui::vec2(28.0, 28.0);
 const PALETTE_CHROME_Y_MARGIN: i8 = crate::ui::theme::SPACE_3 as i8;
 const PALETTE_FOOTER_HEIGHT: f32 = 20.0;
 
-pub(crate) struct SearchOverlayState {
-    pub open: bool,
-    pub query: String,
-    pub last_submitted_query: String,
-    pub last_query_edit_at: Option<Instant>,
-    pub result_selection: SearchSelection,
-    pub scroll_lead_result_into_view: bool,
-    pub active_recent_search_index: usize,
-    pub drag_state: Option<SearchResultDragState>,
-    pub last_expanded_overlay_rect: Option<egui::Rect>,
-    pub results: Vec<SearchResultAssetEntry>,
-    pub asset_preview_cache: HashMap<i64, SearchAssetPreviewEntry>,
-    pub result_limit: usize,
-    pub has_more_results: bool,
-    pub status: SearchOverlayStatus,
-    pub focus_requested: bool,
-    pub suppress_next_outside_click: bool,
-    pub image_pivot: Option<ImageSearchPivot>,
-}
-
-impl Default for SearchOverlayState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            query: String::new(),
-            last_submitted_query: String::new(),
-            last_query_edit_at: None,
-            result_selection: SearchSelection::default(),
-            scroll_lead_result_into_view: false,
-            active_recent_search_index: 0,
-            drag_state: None,
-            last_expanded_overlay_rect: None,
-            results: Vec::new(),
-            asset_preview_cache: HashMap::new(),
-            result_limit: SEARCH_RESULT_PAGE_SIZE,
-            has_more_results: false,
-            status: SearchOverlayStatus::Idle,
-            focus_requested: false,
-            suppress_next_outside_click: false,
-            image_pivot: None,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct SearchAssetPreview {
     texture: egui::TextureHandle,
@@ -90,14 +45,6 @@ pub(crate) struct DecodedSearchAssetPreview {
     rgba: Vec<u8>,
     width: u32,
     height: u32,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct SearchResultDragState {
-    pub asset_ids: Vec<i64>,
-    pub outside_overlay: bool,
-    pub provisional_batch_active: bool,
-    pub auto_fit_applied: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
