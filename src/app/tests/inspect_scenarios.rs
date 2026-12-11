@@ -224,14 +224,14 @@ fn inspect_semantic_search_install_accepts_prompt() {
         .state_mut()
         .search
         .set_local_model_store_status_for_test(LocalModelStoreStatus::Installed);
-    harness.state_mut().pending_semantic_search_remove = true;
+    harness.state_mut().active_modal = Some(ActiveModal::RemoveSemanticSearch);
     harness.run();
     scenario.capture_screen("screen-remove-dialog", &mut harness);
     harness.key_press(egui::Key::Escape);
     harness.run();
     scenario.assertion(
         "Escape cancels Remove and keeps the model",
-        !harness.state().pending_semantic_search_remove
+        harness.state().active_modal.is_none()
             && harness.state().search.local_model_store_status()
                 == LocalModelStoreStatus::Installed,
     );
@@ -670,7 +670,7 @@ fn inspect_sidebar_pages(mut scenario: InspectScenario) {
         sha256: "0".repeat(64),
         size: 1,
     };
-    app.update_service.set_checked_state_for_test(
+    app.updates.set_checked_state_for_test(
         crate::updater::UpdateState::Available {
             release: crate::updater::manifest::Manifest {
                 version: "9.9.0".to_owned(),
@@ -923,14 +923,20 @@ fn inspect_delete_board_modal_flash_writes_artifact() {
     scenario.fact(
         "delete-board-modal.state",
         serde_json::json!({
-            "pending": harness.state().pending_board_delete.is_some(),
+            "pending": matches!(
+                harness.state().active_modal,
+                Some(ActiveModal::DeleteBoard { .. })
+            ),
             "sidebar_open": harness.state().sidebar_open,
             "target_board": second.name,
         }),
     );
     scenario.assertion(
         "delete board click opens confirmation",
-        harness.state().pending_board_delete.is_some(),
+        matches!(
+            harness.state().active_modal,
+            Some(ActiveModal::DeleteBoard { board_id, .. }) if board_id == second.id
+        ),
     );
     scenario.assertion(
         "sidebar has no bright debug-red flash on first modal frame",
@@ -945,13 +951,16 @@ fn inspect_delete_board_modal_flash_writes_artifact() {
     harness.step();
     scenario.assertion(
         "Enter does not confirm a destructive dialog",
-        harness.state().pending_board_delete.is_some(),
+        matches!(
+            harness.state().active_modal,
+            Some(ActiveModal::DeleteBoard { board_id, .. }) if board_id == second.id
+        ),
     );
     harness.key_press(egui::Key::Escape);
     harness.step();
     scenario.assertion(
         "Escape cancels and keeps the board",
-        harness.state().pending_board_delete.is_none()
+        harness.state().active_modal.is_none()
             && library
                 .list_boards()
                 .unwrap()

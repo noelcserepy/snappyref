@@ -13,7 +13,7 @@ use crate::ui::sidebar::{
     SidebarBoardAction, SidebarTab, block_sidebar_input, close_sidebar_on_outside_click,
     show_sidebar, show_sidebar_edge, show_status_message, sidebar_rect,
 };
-use crate::updater::{UpdateConfig, UpdateService};
+use crate::updater::UpdateConfig;
 
 const STARTUP_VIEWPORT_SIZE: egui::Vec2 = egui::vec2(960.0, 640.0);
 const USER_SESSION_SAVE_DEBOUNCE: Duration = Duration::from_millis(750);
@@ -27,16 +27,18 @@ pub(crate) mod perf_scenario;
 mod pureref_exchange;
 mod sidebar_session;
 
+use dialogs::ActiveModal;
+use import_intake::ExternalDragHover;
 use perf_scenario::{FramePerfState, PerfLogState, PerfScenarioState};
 mod semantic_search;
 mod shortcuts;
 mod updates;
 
-use updates::UpdateSmokeState;
+use updates::UpdateFlow;
 
 use shortcuts::{
-    ArrangementAction, PendingBoardDelete, PendingLibraryRemove, SupportedShortcutAction,
-    delete_shortcut_pressed, settle_direction_pressed, shortcut_pressed,
+    ArrangementAction, SupportedShortcutAction, delete_shortcut_pressed, settle_direction_pressed,
+    shortcut_pressed,
 };
 pub(crate) use shortcuts::{
     BOARD_DIGITS, CORE_SHORTCUTS, LAYOUT_AND_HISTORY_SHORTCUTS, NEW_BOARD, SupportedShortcut,
@@ -185,6 +187,11 @@ impl StartupState {
     }
 }
 
+struct PendingUserSessionSave {
+    session: crate::data::UserSession,
+    save_at: Instant,
+}
+
 pub struct SnappyRefApp {
     canvas: crate::canvas::CanvasState,
     wgpu_render_state: Option<eframe::egui_wgpu::RenderState>,
@@ -199,9 +206,7 @@ pub struct SnappyRefApp {
     search: SearchController,
     sidebar_open: bool,
     sidebar_tab: SidebarTab,
-    pending_board_delete: Option<PendingBoardDelete>,
-    pending_library_remove: Option<PendingLibraryRemove>,
-    pending_semantic_search_remove: bool,
+    active_modal: Option<ActiveModal>,
     context_menu_pos: Option<egui::Pos2>,
     /// Transient status line. Actions and storage errors write it; it shows
     /// bottom-left for [`crate::ui::theme::STATUS_MESSAGE_SECONDS`] and then clears.
@@ -214,18 +219,9 @@ pub struct SnappyRefApp {
     perf_scenario: Option<PerfScenarioState>,
     placement_creation: PlacementCreation,
     residency: ImageResidencyCoordinator,
-    hover_preview_dimensions: std::collections::HashMap<std::path::PathBuf, Option<(u32, u32)>>,
-    last_hovered_external_drag: Option<crate::sources::external_drag::ExternalDragIntake>,
-    external_hover_provisional_placement_ids: Vec<i64>,
-    pending_user_session: Option<crate::data::UserSession>,
-    pending_user_session_save_at: Option<Instant>,
-    update_service: UpdateService,
-    user_update_flow_active: bool,
-    update_smoke: Option<UpdateSmokeState>,
-    /// Monotonic instant of the last update-check click. Used to throttle
-    /// the About / Updates button to one invocation per minute
-    /// independent of wall-clock noise. `None` until the first click.
-    last_manual_update_check: Option<Instant>,
+    external_drag_hover: ExternalDragHover,
+    pending_user_session_save: Option<PendingUserSessionSave>,
+    updates: UpdateFlow,
     pureref_exchange: crate::pureref_exchange::PureRefExchange,
     /// Set by the export shortcut; `ui` opens the save panel because it needs the frame.
     pureref_export_requested: bool,
@@ -253,7 +249,7 @@ impl SnappyRefApp {
             startup_logged: false,
         });
         app.perf_scenario = PerfScenarioState::from_config(&config);
-        app.update_smoke = UpdateSmokeState::from_config(&config);
+        app.updates.configure_smoke(&config);
 
         let library = match startup.library {
             Ok(library) => library,
@@ -321,9 +317,7 @@ impl SnappyRefApp {
             search: SearchController::default(),
             sidebar_open: false,
             sidebar_tab: SidebarTab::default(),
-            pending_board_delete: None,
-            pending_library_remove: None,
-            pending_semantic_search_remove: false,
+            active_modal: None,
             context_menu_pos: None,
             status: String::new(),
             status_shown: String::new(),
@@ -333,15 +327,9 @@ impl SnappyRefApp {
             perf_scenario: None,
             placement_creation: PlacementCreation::new(),
             residency: ImageResidencyCoordinator::default(),
-            hover_preview_dimensions: std::collections::HashMap::new(),
-            last_hovered_external_drag: None,
-            external_hover_provisional_placement_ids: Vec::new(),
-            pending_user_session: None,
-            pending_user_session_save_at: None,
-            update_service: UpdateService::new(update_config),
-            user_update_flow_active: false,
-            update_smoke: None,
-            last_manual_update_check: None,
+            external_drag_hover: ExternalDragHover::default(),
+            pending_user_session_save: None,
+            updates: UpdateFlow::new(update_config),
             pureref_exchange: Default::default(),
             pureref_export_requested: false,
             pureref_save_path: Box::new(crate::platform::save_dialog::pureref_save_path),
@@ -408,21 +396,14 @@ impl SnappyRefApp {
     }
 
     fn request_board_delete(&mut self, board_id: i64, board_name: String) {
-        self.pending_board_delete = Some(PendingBoardDelete {
+        self.active_modal = Some(ActiveModal::DeleteBoard {
             board_id,
             board_name,
         });
     }
 
-    fn cancel_pending_board_delete(&mut self) {
-        self.pending_board_delete = None;
-    }
-
-    fn confirm_pending_board_delete(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending_board_delete.take() else {
-            return;
-        };
-        self.status = match self.board_lifecycle().delete(ctx, pending.board_id) {
+    fn delete_board(&mut self, ctx: &egui::Context, board_id: i64) {
+        self.status = match self.board_lifecycle().delete(ctx, board_id) {
             Ok(status) | Err(status) => status,
         };
     }
@@ -440,8 +421,7 @@ impl SnappyRefApp {
 
     fn board_lifecycle(&mut self) -> crate::active_board::lifecycle::BoardLifecycle<'_> {
         let session = self.current_user_session();
-        self.pending_user_session = None;
-        self.pending_user_session_save_at = None;
+        self.pending_user_session_save = None;
         crate::active_board::lifecycle::BoardLifecycle {
             editing: &mut self.board_editing,
             canvas: &mut self.canvas,
@@ -512,31 +492,8 @@ impl SnappyRefApp {
         }
     }
 
-    fn show_board_delete_confirmation(&mut self, ctx: &egui::Context) {
-        let Some(pending) = &self.pending_board_delete else {
-            return;
-        };
-        let title = format!("Delete \"{}\"?", pending.board_name);
-        let choice = Dialog {
-            id: "delete-board",
-            title: &title,
-            detail: "The images stay in your library. Arrows, lines, rectangles, and textboxes on this board are deleted.",
-            cancel: "Cancel",
-            action: DialogAction::Destructive("Delete board"),
-        }
-        .show(ctx);
-        match choice {
-            Some(DialogChoice::Confirm) => self.confirm_pending_board_delete(ctx),
-            Some(DialogChoice::Cancel) => self.cancel_pending_board_delete(),
-            None => {}
-        }
-    }
-
     fn modal_open(&self) -> bool {
-        self.pending_board_delete.is_some()
-            || self.pending_library_remove.is_some()
-            || self.pending_semantic_search_remove
-            || self.should_show_semantic_search_first_launch_prompt()
+        self.active_modal.is_some() || self.should_show_semantic_search_first_launch_prompt()
     }
 
     fn should_block_sidebar_input(&self) -> bool {
@@ -565,7 +522,7 @@ impl SnappyRefApp {
                     .set_rotation_snap_degrees(self.settings.rotation_snap_degrees);
                 self.canvas.set_placement_gap(self.settings.placement_gap);
                 self.canvas.set_pointer_mode(self.settings.pointer_mode);
-                self.update_service
+                self.updates
                     .seed_last_check_completed_at(self.settings.last_update_check_at);
                 self.board_editing
                     .persistence
@@ -676,13 +633,7 @@ impl SnappyRefApp {
             return;
         }
 
-        self.pending_library_remove = Some(PendingLibraryRemove { asset_ids });
-    }
-
-    fn confirm_pending_library_remove(&mut self) {
-        if let Some(pending) = self.pending_library_remove.take() {
-            self.remove_library_assets(&pending.asset_ids);
-        }
+        self.active_modal = Some(ActiveModal::RemoveLibraryAssets { asset_ids });
     }
 
     fn remove_library_assets(&mut self, asset_ids: &[i64]) {
@@ -722,35 +673,6 @@ impl SnappyRefApp {
             return crate::canvas::CanvasInputPolicy::ViewportOnly;
         }
         crate::canvas::CanvasInputPolicy::Blocked
-    }
-
-    fn show_library_remove_confirmation(&mut self, ctx: &egui::Context) {
-        let Some(pending) = &self.pending_library_remove else {
-            return;
-        };
-        let (title, detail) = match pending.asset_ids.len() {
-            1 => (
-                "Remove 1 image from the library?".to_owned(),
-                "It disappears from every board. The original file on disk stays.",
-            ),
-            count => (
-                format!("Remove {count} images from the library?"),
-                "They disappear from every board. The original files on disk stay.",
-            ),
-        };
-        let choice = Dialog {
-            id: "remove-from-library",
-            title: &title,
-            detail: &self.ai_request_note(detail),
-            cancel: "Cancel",
-            action: DialogAction::Destructive("Remove"),
-        }
-        .show(ctx);
-        match choice {
-            Some(DialogChoice::Confirm) => self.confirm_pending_library_remove(),
-            Some(DialogChoice::Cancel) => self.pending_library_remove = None,
-            None => {}
-        }
     }
 
     #[cfg(test)]
@@ -1060,8 +982,7 @@ impl SnappyRefApp {
             if let Err(error) = self.board_editing.persistence.save_user_session(session) {
                 self.status = error;
             }
-            self.pending_user_session = None;
-            self.pending_user_session_save_at = None;
+            self.pending_user_session_save = None;
             return;
         }
 
@@ -1070,27 +991,31 @@ impl SnappyRefApp {
             .persistence
             .user_session_changed(&session)
         {
-            self.pending_user_session = None;
-            self.pending_user_session_save_at = None;
+            self.pending_user_session_save = None;
             return;
         }
 
-        if self.pending_user_session.as_ref() != Some(&session) {
-            self.pending_user_session = Some(session);
-            self.pending_user_session_save_at = Some(Instant::now() + USER_SESSION_SAVE_DEBOUNCE);
-        }
-
-        let Some(save_at) = self.pending_user_session_save_at else {
-            return;
-        };
         let now = Instant::now();
+        let save_at = match &mut self.pending_user_session_save {
+            Some(pending) if pending.session == session => pending.save_at,
+            slot => {
+                slot.insert(PendingUserSessionSave {
+                    session,
+                    save_at: now + USER_SESSION_SAVE_DEBOUNCE,
+                })
+                .save_at
+            }
+        };
+
         if now >= save_at {
-            if let Some(session) = self.pending_user_session.take()
-                && let Err(error) = self.board_editing.persistence.save_user_session(session)
+            if let Some(pending) = self.pending_user_session_save.take()
+                && let Err(error) = self
+                    .board_editing
+                    .persistence
+                    .save_user_session(pending.session)
             {
                 self.status = error;
             }
-            self.pending_user_session_save_at = None;
         } else {
             ctx.request_repaint_after(save_at - now);
         }
@@ -1168,8 +1093,7 @@ impl SnappyRefApp {
         if let Err(error) = self.board_editing.persistence.save_user_session(session) {
             self.status = error;
         }
-        self.pending_user_session = None;
-        self.pending_user_session_save_at = None;
+        self.pending_user_session_save = None;
     }
 
     fn flush_persistence(&mut self) {
@@ -1243,14 +1167,8 @@ impl eframe::App for SnappyRefApp {
         self.drive_semantic_search_install(ctx);
         self.drive_embedding_backfill(ctx);
         let settled_idle = self.app_settled_idle();
-        self.update_service.tick(settled_idle);
-        self.drive_update_smoke(ctx, settled_idle);
-        self.drive_user_update_flow(ctx);
-        if let Some(wait) = self.update_service.time_until_next_check() {
-            // Make sure we wake up at the next scheduled check; clamp to
-            // a reasonable lower bound so we never hot-loop.
-            ctx.request_repaint_after(wait.max(Duration::from_millis(250)));
-        }
+        let update_action = self.updates.tick(ctx, settled_idle);
+        self.handle_update_flow_action(ctx, update_action);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1350,7 +1268,7 @@ impl eframe::App for SnappyRefApp {
             self.status = error;
         }
         let board_summaries = self.board_editing.documents.summaries();
-        let about = self.about_view();
+        let about = self.updates.about_view();
         let semantic_search = self.semantic_search_settings_status();
         let always_on_top_before = self.settings.always_on_top;
         let sidebar_result = show_sidebar(
@@ -1405,16 +1323,16 @@ impl eframe::App for SnappyRefApp {
             self.copy_mcp_config(ui.ctx());
         }
         let mut settings_changed = sidebar_result.settings_changed;
-        if self.sync_last_update_check_timestamp() {
+        if self
+            .updates
+            .sync_last_check_timestamp(&mut self.settings.last_update_check_at)
+        {
             settings_changed = true;
         }
         if settings_changed {
             self.save_user_session();
         }
-        self.show_board_delete_confirmation(ui.ctx());
-        self.show_library_remove_confirmation(ui.ctx());
-        self.show_semantic_search_remove_confirmation(ui.ctx());
-        self.show_semantic_search_first_launch_prompt(ui.ctx());
+        self.show_active_modal(ui.ctx());
         if !modal_open {
             self.show_context_menu(ui.ctx(), screen_rect, context_menu_just_opened);
             if show_sidebar_edge(ui.ctx(), screen_rect, sidebar_open) {
@@ -1437,8 +1355,6 @@ impl eframe::App for SnappyRefApp {
         crate::ui::theme::BACKGROUND.to_normalized_gamma_f32()
     }
 }
-
-use dialogs::{Dialog, DialogAction, DialogChoice};
 
 fn apply_arrangement_action(
     canvas: &mut crate::canvas::CanvasState,

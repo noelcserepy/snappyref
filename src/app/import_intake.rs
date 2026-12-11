@@ -14,44 +14,61 @@ use super::SnappyRefApp;
 
 pub(super) const MAX_IMPORT_RESULTS_PER_FRAME: usize = 4;
 
-impl SnappyRefApp {
-    pub(super) fn handle_hovered_files(&mut self, ui: &egui::Ui, screen_rect: egui::Rect) {
-        let hover_intake = crate::sources::external_drag::hovered(ui);
-        let hovered_sources = hover_intake.sources.clone();
-        if hovered_sources.is_empty() {
-            self.last_hovered_external_drag = None;
-            self.canvas
-                .delete_placements(&self.external_hover_provisional_placement_ids);
-            self.external_hover_provisional_placement_ids.clear();
-            self.hover_preview_dimensions.clear();
+/// Tracks hovered external file drags and the provisional canvas placements
+/// created to preview them until the drag leaves or drops.
+#[derive(Default)]
+pub(super) struct ExternalDragHover {
+    preview_dimensions: std::collections::HashMap<std::path::PathBuf, Option<(u32, u32)>>,
+    last_hovered: Option<crate::sources::external_drag::ExternalDragIntake>,
+    provisional_placement_ids: Vec<i64>,
+}
+
+impl ExternalDragHover {
+    pub(super) fn sync(
+        &mut self,
+        canvas: &mut crate::canvas::CanvasState,
+        hover_intake: crate::sources::external_drag::ExternalDragIntake,
+        anchor_world: egui::Pos2,
+        screen_rect: egui::Rect,
+        settings: crate::placement::creation::PlacementCreationSettings,
+    ) {
+        if hover_intake.sources.is_empty() {
+            self.last_hovered = None;
+            // Clear only the placements created by this hover, never
+            // `canvas.remove_provisional_placements()`, so search provisional
+            // batches survive empty external hovers.
+            canvas.delete_placements(&self.provisional_placement_ids);
+            self.provisional_placement_ids.clear();
+            self.preview_dimensions.clear();
             return;
         }
-        if self.last_hovered_external_drag.as_ref() == Some(&hover_intake)
-            && !self.external_hover_provisional_placement_ids.is_empty()
+        if self.last_hovered.as_ref() == Some(&hover_intake)
+            && !self.provisional_placement_ids.is_empty()
         {
             return;
         }
-        self.last_hovered_external_drag = Some(hover_intake.clone());
+        self.last_hovered = Some(hover_intake.clone());
 
-        let hovered_paths = hovered_sources
+        let hovered_paths = hover_intake
+            .sources
             .iter()
             .filter_map(|source| match source {
                 ImportSource::Path(path) => Some(path.clone()),
                 ImportSource::Url(_) | ImportSource::Clipboard { .. } => None,
             })
             .collect::<Vec<_>>();
-        self.hover_preview_dimensions
+        self.preview_dimensions
             .retain(|path, _| hovered_paths.contains(path));
 
         const FALLBACK_WIDTH: u32 = 360;
         const FALLBACK_HEIGHT: u32 = 240;
 
-        let mut intents = Vec::with_capacity(hovered_sources.len());
-        for source in &hovered_sources {
+        let mut intents = Vec::with_capacity(hover_intake.sources.len());
+        for source in &hover_intake.sources {
             let dimensions = match source {
                 ImportSource::Path(path) => {
                     let dimensions = self
-                        .hover_preview_dimensions
+                        .preview_dimensions
                         .entry(path.clone())
                         .or_insert_with(|| image::image_dimensions(path).ok());
                     *dimensions
@@ -72,17 +89,36 @@ impl SnappyRefApp {
             );
         }
 
-        let anchor_world =
-            self.preferred_import_world_with_pointer(screen_rect, hover_intake.screen_pos);
-        let settings = self.placement_creation_settings();
         let batch = crate::placement::lifecycle::start_provisional_batch(
-            &mut self.canvas,
+            canvas,
             intents,
             anchor_world,
             screen_rect,
             settings,
         );
-        self.external_hover_provisional_placement_ids = batch.placement_ids;
+        self.provisional_placement_ids = batch.placement_ids;
+    }
+
+    pub(super) fn take_for_drop(&mut self) -> Vec<i64> {
+        self.last_hovered = None;
+        self.preview_dimensions.clear();
+        std::mem::take(&mut self.provisional_placement_ids)
+    }
+}
+
+impl SnappyRefApp {
+    pub(super) fn handle_hovered_files(&mut self, ui: &egui::Ui, screen_rect: egui::Rect) {
+        let hover_intake = crate::sources::external_drag::hovered(ui);
+        let anchor_world =
+            self.preferred_import_world_with_pointer(screen_rect, hover_intake.screen_pos);
+        let settings = self.placement_creation_settings();
+        self.external_drag_hover.sync(
+            &mut self.canvas,
+            hover_intake,
+            anchor_world,
+            screen_rect,
+            settings,
+        );
     }
 
     pub(super) fn handle_dropped_files(&mut self, ui: &egui::Ui, screen_rect: egui::Rect) {
@@ -96,10 +132,17 @@ impl SnappyRefApp {
             return;
         }
 
-        self.last_hovered_external_drag = None;
+        let provisional_ids = self.external_drag_hover.take_for_drop();
         let desired_world = self.preferred_import_world_with_pointer(screen_rect, drop_screen_pos);
-        self.enqueue_import_sources(dropped_sources, screen_rect, desired_world);
-        self.external_hover_provisional_placement_ids.clear();
+        let landing = Some(self.visible_canvas(screen_rect));
+        self.enqueue_sources_at(
+            dropped_sources,
+            &provisional_ids,
+            screen_rect,
+            desired_world,
+            landing,
+            None,
+        );
     }
 
     pub(super) fn handle_clipboard_paste(&mut self, ctx: &egui::Context, screen_rect: egui::Rect) {
@@ -142,7 +185,14 @@ impl SnappyRefApp {
                 let source_count = sources.len();
                 let destination = self.canvas.group_paste_context();
                 let landing = self.paste_landing(screen_rect);
-                self.enqueue_sources_at(sources, screen_rect, desired_world, landing, destination);
+                self.enqueue_sources_at(
+                    sources,
+                    &[],
+                    screen_rect,
+                    desired_world,
+                    landing,
+                    destination,
+                );
                 if pureref {
                     self.status = if source_count == 1 {
                         "Queued PureRef paste: 1 image".to_owned()
@@ -156,6 +206,7 @@ impl SnappyRefApp {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn enqueue_import_sources(
         &mut self,
         sources: Vec<ImportSource>,
@@ -163,11 +214,13 @@ impl SnappyRefApp {
         desired_world: egui::Pos2,
     ) {
         let landing = Some(self.visible_canvas(screen_rect));
-        self.enqueue_sources_at(sources, screen_rect, desired_world, landing, None);
+        self.enqueue_sources_at(sources, &[], screen_rect, desired_world, landing, None);
     }
+
     pub(super) fn enqueue_sources_at(
         &mut self,
         sources: Vec<ImportSource>,
+        provisional_ids: &[i64],
         screen_rect: egui::Rect,
         desired_world: egui::Pos2,
         landing: Option<crate::placement::creation::VisibleCanvas>,
@@ -186,7 +239,7 @@ impl SnappyRefApp {
                 editing: &mut self.board_editing,
             },
             sources,
-            &self.external_hover_provisional_placement_ids,
+            provisional_ids,
             screen_rect,
             desired_world,
             landing,

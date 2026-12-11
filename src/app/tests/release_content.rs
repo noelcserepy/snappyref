@@ -754,8 +754,7 @@ fn inspect_annotation_text_sessions_writes_artifact() {
                 };
                 let startup = config.prepare_startup();
                 let mut app = SnappyRefApp::new(cc, config, startup);
-                app.update_service =
-                    crate::updater::UpdateService::new(crate::updater::UpdateConfig::for_tests());
+                app.updates = UpdateFlow::new(crate::updater::UpdateConfig::for_tests());
                 app
             })
     }

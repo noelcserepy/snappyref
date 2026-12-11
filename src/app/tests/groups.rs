@@ -586,7 +586,7 @@ fn group_document_history_survives_transfer_delete_restart_and_board_archive() {
     restored.switch_to_board(1);
     assert_eq!(restored.canvas.groups(), deleted);
     restored.request_board_delete(1, "My Board".into());
-    restored.confirm_pending_board_delete(&ctx);
+    restored.confirm_active_modal(&ctx);
     assert_eq!(restored.active_board_id, other_board.id);
     restored.undo_document_history(&ctx);
     assert_eq!(restored.active_board_id, 1);
@@ -1816,7 +1816,10 @@ fn inspect_context_menu_writes_artifact() {
     }
     scenario.assertion(
         "Remove from library asks before removing",
-        harness.state().pending_library_remove.is_some(),
+        matches!(
+            harness.state().active_modal,
+            Some(ActiveModal::RemoveLibraryAssets { .. })
+        ),
     );
     scenario.capture_screen("remove-from-library", &mut harness);
 

@@ -4,9 +4,19 @@
 
 use eframe::egui::{self, Align, Align2, FontId, Layout, Sense, UiBuilder, vec2};
 
+use crate::search::semantic::default_semantic_search_asset_descriptor;
 use crate::ui::{card, motion, theme};
 
+use super::SnappyRefApp;
+
 const WIDTH: f32 = 320.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ActiveModal {
+    DeleteBoard { board_id: i64, board_name: String },
+    RemoveLibraryAssets { asset_ids: Vec<i64> },
+    RemoveSemanticSearch,
+}
 
 pub(super) enum DialogAction<'a> {
     /// The gold button. Enter runs it.
@@ -141,4 +151,110 @@ fn quiet_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         ink,
     );
     response
+}
+
+impl SnappyRefApp {
+    /// Renders at most one modal dialog per frame. An explicit `active_modal`
+    /// takes precedence over the derived semantic search first-launch prompt.
+    pub(super) fn show_active_modal(&mut self, ctx: &egui::Context) {
+        if let Some(modal) = &self.active_modal {
+            let (id, title, detail, cancel, action) = match modal {
+                ActiveModal::DeleteBoard { board_name, .. } => (
+                    "delete-board",
+                    format!("Delete \"{board_name}\"?"),
+                    "The images stay in your library. Arrows, lines, rectangles, and textboxes on this board are deleted.".to_owned(),
+                    "Cancel",
+                    DialogAction::Destructive("Delete board"),
+                ),
+                ActiveModal::RemoveLibraryAssets { asset_ids } => {
+                    let (title, detail) = match asset_ids.len() {
+                        1 => (
+                            "Remove 1 image from the library?".to_owned(),
+                            "It disappears from every board. The original file on disk stays.",
+                        ),
+                        count => (
+                            format!("Remove {count} images from the library?"),
+                            "They disappear from every board. The original files on disk stay.",
+                        ),
+                    };
+                    (
+                        "remove-from-library",
+                        title,
+                        self.ai_request_note(detail),
+                        "Cancel",
+                        DialogAction::Destructive("Remove"),
+                    )
+                }
+                ActiveModal::RemoveSemanticSearch => {
+                    let detail = format!(
+                        "Deletes the {} MB search model from this computer. Your library and its search index stay.",
+                        default_semantic_search_asset_descriptor().megabytes(),
+                    );
+                    (
+                        "remove-semantic-search",
+                        "Remove Semantic Search?".to_owned(),
+                        self.ai_request_note(&detail),
+                        "Cancel",
+                        DialogAction::Destructive("Remove"),
+                    )
+                }
+            };
+            let choice = Dialog {
+                id,
+                title: &title,
+                detail: &detail,
+                cancel,
+                action,
+            }
+            .show(ctx);
+            match choice {
+                Some(DialogChoice::Confirm) => self.confirm_active_modal(ctx),
+                Some(DialogChoice::Cancel) => self.cancel_active_modal(),
+                None => {}
+            }
+            return;
+        }
+
+        if self.should_show_semantic_search_first_launch_prompt() {
+            let detail = format!(
+                "Find references by describing them. It needs a one-time {} MB download. You can also turn it on later in Settings or from search with {}.",
+                default_semantic_search_asset_descriptor().megabytes(),
+                crate::ui::shortcut::text(super::shortcuts::SEARCH_IMAGES),
+            );
+            let choice = Dialog {
+                id: "enable-semantic-search",
+                title: "Enable Semantic Search?",
+                detail: &self.ai_request_note(&detail),
+                cancel: "Not now",
+                action: DialogAction::Primary("Enable"),
+            }
+            .show(ctx);
+            match choice {
+                Some(DialogChoice::Confirm) => {
+                    self.enable_semantic_search_from_first_launch_prompt(ctx);
+                }
+                Some(DialogChoice::Cancel) => self.mark_semantic_search_first_launch_prompt_seen(),
+                None => {}
+            }
+        }
+    }
+
+    pub(super) fn confirm_active_modal(&mut self, ctx: &egui::Context) {
+        let Some(modal) = self.active_modal.take() else {
+            return;
+        };
+        match modal {
+            ActiveModal::DeleteBoard { board_id, .. } => self.delete_board(ctx, board_id),
+            ActiveModal::RemoveLibraryAssets { asset_ids } => {
+                self.remove_library_assets(&asset_ids)
+            }
+            ActiveModal::RemoveSemanticSearch => self
+                .search
+                .remove_semantic_search_assets_from_settings(&mut self.status),
+        }
+    }
+
+    pub(super) fn cancel_active_modal(&mut self) {
+        self.active_modal = None;
+    }
 }

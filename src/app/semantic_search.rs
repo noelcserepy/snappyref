@@ -4,11 +4,10 @@
 use eframe::egui;
 use std::time::Instant;
 
-use crate::search::semantic::default_semantic_search_asset_descriptor;
 use crate::ui::sidebar::{SemanticSearchSettingsAction, SemanticSearchSettingsStatus};
 
 use super::SnappyRefApp;
-use super::dialogs::{Dialog, DialogAction, DialogChoice};
+use super::dialogs::ActiveModal;
 
 impl SnappyRefApp {
     /// The install state the Semantic Search settings section shows.
@@ -40,7 +39,7 @@ impl SnappyRefApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
             Some(SemanticSearchSettingsAction::RequestRemove) => {
-                self.pending_semantic_search_remove = true;
+                self.active_modal = Some(ActiveModal::RemoveSemanticSearch);
             }
             None => {}
         }
@@ -74,59 +73,6 @@ impl SnappyRefApp {
         self.mark_semantic_search_first_launch_prompt_seen();
         self.search.start_semantic_search_install(&mut self.status);
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
-    }
-
-    pub(super) fn show_semantic_search_first_launch_prompt(&mut self, ctx: &egui::Context) {
-        if !self.should_show_semantic_search_first_launch_prompt() {
-            return;
-        }
-        let detail = format!(
-            "Find references by describing them. It needs a one-time {} MB download. You can also turn it on later in Settings or from search with {}.",
-            default_semantic_search_asset_descriptor().megabytes(),
-            crate::ui::shortcut::text(super::shortcuts::SEARCH_IMAGES),
-        );
-        let choice = Dialog {
-            id: "enable-semantic-search",
-            title: "Enable Semantic Search?",
-            detail: &self.ai_request_note(&detail),
-            cancel: "Not now",
-            action: DialogAction::Primary("Enable"),
-        }
-        .show(ctx);
-        match choice {
-            Some(DialogChoice::Confirm) => {
-                self.enable_semantic_search_from_first_launch_prompt(ctx)
-            }
-            Some(DialogChoice::Cancel) => self.mark_semantic_search_first_launch_prompt_seen(),
-            None => {}
-        }
-    }
-
-    pub(super) fn show_semantic_search_remove_confirmation(&mut self, ctx: &egui::Context) {
-        if !self.pending_semantic_search_remove {
-            return;
-        }
-        let detail = format!(
-            "Deletes the {} MB search model from this computer. Your library and its search index stay.",
-            default_semantic_search_asset_descriptor().megabytes(),
-        );
-        let choice = Dialog {
-            id: "remove-semantic-search",
-            title: "Remove Semantic Search?",
-            detail: &self.ai_request_note(&detail),
-            cancel: "Cancel",
-            action: DialogAction::Destructive("Remove"),
-        }
-        .show(ctx);
-        match choice {
-            Some(DialogChoice::Confirm) => {
-                self.pending_semantic_search_remove = false;
-                self.search
-                    .remove_semantic_search_assets_from_settings(&mut self.status);
-            }
-            Some(DialogChoice::Cancel) => self.pending_semantic_search_remove = false,
-            None => {}
-        }
     }
 
     pub(super) fn drive_embedding_backfill(&mut self, ctx: &egui::Context) {

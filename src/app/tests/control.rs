@@ -446,7 +446,10 @@ fn inspect_ai_control_writes_artifact() {
 
     let call = start_ai_call(&root, "remove_from_library", json!({"assets": [asset]}));
     for _ in 0..200 {
-        if harness.state().pending_library_remove.is_some() {
+        if matches!(
+            harness.state().active_modal,
+            Some(ActiveModal::RemoveLibraryAssets { .. })
+        ) {
             break;
         }
         harness.step();
@@ -456,7 +459,10 @@ fn inspect_ai_control_writes_artifact() {
     scenario.capture_screen("screen-003-user-confirms", &mut harness);
     scenario.assertion(
         "under Ask a library removal waits on the app's own dialog",
-        harness.state().pending_library_remove.is_some()
+        harness.state().active_modal
+            == Some(ActiveModal::RemoveLibraryAssets {
+                asset_ids: vec![asset],
+            })
             && !call.is_finished()
             && library.load_assets(&[asset]).unwrap().len() == 1,
     );
