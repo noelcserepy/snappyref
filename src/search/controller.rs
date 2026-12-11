@@ -552,7 +552,7 @@ fn placement_items<'a>(
         .into_iter()
         .map(|group| SearchPlacementItem {
             asset_id: group.asset_id,
-            dimensions: (group.asset_width.max(1), group.asset_height.max(1)),
+            dimensions: (group.asset_width, group.asset_height),
         })
         .collect()
 }
