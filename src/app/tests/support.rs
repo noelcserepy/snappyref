@@ -60,7 +60,7 @@ pub(super) fn render_sidebar_for_test(ctx: &egui::Context, app: &mut SnappyRefAp
         block_sidebar_input(ctx, sidebar_rect(screen_rect));
     }
     let board_summaries = app.board_editing.documents.summaries();
-    let about = app.about_view();
+    let about = app.updates.about_view();
     let semantic_search = app.semantic_search_settings_status();
     let sidebar_result = show_sidebar(
         ctx,

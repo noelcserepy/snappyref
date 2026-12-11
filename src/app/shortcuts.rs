@@ -61,17 +61,6 @@ pub(super) struct ShortcutBinding {
     shift: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PendingBoardDelete {
-    pub(super) board_id: i64,
-    pub(super) board_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PendingLibraryRemove {
-    pub(super) asset_ids: Vec<i64>,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct SupportedShortcut {
     pub action: &'static str,

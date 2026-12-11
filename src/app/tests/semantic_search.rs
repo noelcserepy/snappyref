@@ -217,14 +217,17 @@ fn settings_semantic_search_remove_requires_confirmation() {
         .set_local_model_store_status_for_test(LocalModelStoreStatus::Installed);
     let mut harness = app_harness(app, |ctx, app| {
         render_sidebar_for_test(ctx, app);
-        app.show_semantic_search_remove_confirmation(ctx);
+        app.show_active_modal(ctx);
     });
 
     let settings_remove = harness.get_by_label("Remove").rect();
     harness.get_by_label("Remove").click();
     harness.run();
 
-    assert!(harness.state().pending_semantic_search_remove);
+    assert_eq!(
+        harness.state().active_modal,
+        Some(ActiveModal::RemoveSemanticSearch)
+    );
     assert_eq!(
         harness.state().search.local_model_store_status(),
         LocalModelStoreStatus::Installed
@@ -237,7 +240,7 @@ fn settings_semantic_search_remove_requires_confirmation() {
         .click();
     harness.run();
 
-    assert!(!harness.state().pending_semantic_search_remove);
+    assert_eq!(harness.state().active_modal, None);
     assert_eq!(
         harness.state().search.local_model_store_status(),
         LocalModelStoreStatus::Missing

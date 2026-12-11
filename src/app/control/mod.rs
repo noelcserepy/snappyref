@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::SnappyRefApp;
-use super::shortcuts::PendingLibraryRemove;
+use super::dialogs::{ActiveModal, VisibleModal};
 use crate::control::{ControlReply, ControlServer, Responder};
 use crate::data::{AiControlAccess, CanvasBackground, PointerMode};
 use crate::search::semantic::{LocalModelStoreStatus, SearchQueryResult};
@@ -31,6 +31,14 @@ pub(super) struct AppControl {
     server: Option<ControlServer>,
     waiting: Vec<Waiting>,
     screenshots: u64,
+}
+
+impl AppControl {
+    pub(super) fn asking_for_confirm(&self) -> bool {
+        self.waiting
+            .iter()
+            .any(|waiting| matches!(waiting.on, WaitingOn::Confirm(_)))
+    }
 }
 
 /// A call that answers once something outside this frame finishes.
@@ -596,6 +604,7 @@ impl SnappyRefApp {
         // An AI client's images go exactly where it asks.
         self.enqueue_sources_at(
             sources,
+            &[],
             screen_rect,
             center,
             None,
@@ -844,12 +853,14 @@ impl SnappyRefApp {
         }
         match &confirm {
             Confirm::LibraryRemove(assets) if ask => {
-                self.pending_library_remove = Some(PendingLibraryRemove {
+                self.active_modal = Some(ActiveModal::RemoveLibraryAssets {
                     asset_ids: assets.clone(),
                 });
             }
             Confirm::LibraryRemove(assets) => self.remove_library_assets(assets),
-            Confirm::SearchModelRemove if ask => self.pending_semantic_search_remove = true,
+            Confirm::SearchModelRemove if ask => {
+                self.active_modal = Some(ActiveModal::RemoveSemanticSearch);
+            }
             Confirm::SearchModelRemove => self
                 .search
                 .remove_semantic_search_assets_from_settings(&mut self.status),
@@ -880,8 +891,7 @@ impl SnappyRefApp {
     /// Says who is asking when the open dialog answers an AI client's call.
     /// Ask raises one dialog at a time, so a waiting call owns the open one.
     pub(super) fn ai_request_note(&self, detail: &str) -> String {
-        let asked = |waiting: &Waiting| matches!(waiting.on, WaitingOn::Confirm(_));
-        if self.control.waiting.iter().any(asked) {
+        if self.control.asking_for_confirm() {
             format!("An AI client asked for this. {detail}")
         } else {
             detail.to_owned()
@@ -889,11 +899,21 @@ impl SnappyRefApp {
     }
 
     fn confirm_open(&self, confirm: &Confirm) -> bool {
-        match confirm {
-            Confirm::LibraryRemove(_) => self.pending_library_remove.is_some(),
-            Confirm::SearchModelRemove => self.pending_semantic_search_remove,
-            Confirm::SearchModelInstall => self.should_show_semantic_search_first_launch_prompt(),
-        }
+        matches!(
+            (confirm, self.visible_modal()),
+            (
+                Confirm::LibraryRemove(_),
+                Some(VisibleModal::Explicit(
+                    ActiveModal::RemoveLibraryAssets { .. }
+                )),
+            ) | (
+                Confirm::SearchModelRemove,
+                Some(VisibleModal::Explicit(ActiveModal::RemoveSemanticSearch)),
+            ) | (
+                Confirm::SearchModelInstall,
+                Some(VisibleModal::EnableSemanticSearch),
+            )
+        )
     }
 
     /// Reads the outcome from app state once no dialog is open.
@@ -924,8 +944,19 @@ impl SnappyRefApp {
 
     fn dismiss_confirm(&mut self, confirm: &Confirm) {
         match confirm {
-            Confirm::LibraryRemove(_) => self.pending_library_remove = None,
-            Confirm::SearchModelRemove => self.pending_semantic_search_remove = false,
+            Confirm::LibraryRemove(_) => {
+                if matches!(
+                    self.active_modal,
+                    Some(ActiveModal::RemoveLibraryAssets { .. })
+                ) {
+                    self.active_modal = None;
+                }
+            }
+            Confirm::SearchModelRemove => {
+                if matches!(self.active_modal, Some(ActiveModal::RemoveSemanticSearch)) {
+                    self.active_modal = None;
+                }
+            }
             Confirm::SearchModelInstall => self.mark_semantic_search_first_launch_prompt_seen(),
         }
     }

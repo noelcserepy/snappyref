@@ -302,8 +302,10 @@ fn cancelling_ask_preserves_the_asset_and_revoking_access_answers_waiting_calls(
         json!({"assets":[asset.id]}),
     );
     assert_eq!(
-        app.pending_library_remove.as_ref().unwrap().asset_ids,
-        vec![asset.id]
+        app.active_modal,
+        Some(ActiveModal::RemoveLibraryAssets {
+            asset_ids: vec![asset.id],
+        })
     );
     crate::ui::test_frame::run_ui(
         &ctx,
@@ -317,9 +319,9 @@ fn cancelling_ask_preserves_the_asset_and_revoking_access_answers_waiting_calls(
             }],
             ..Default::default()
         },
-        |ui| app.show_library_remove_confirmation(ui.ctx()),
+        |ui| app.show_active_modal(ui.ctx()),
     );
-    assert!(app.pending_library_remove.is_none());
+    assert_eq!(app.active_modal, None);
     assert!(app.poll_waiting(waiting, Instant::now()).is_none());
     assert_eq!(
         reply(client),

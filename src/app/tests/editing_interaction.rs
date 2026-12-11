@@ -891,13 +891,18 @@ fn remove_from_library_context_action_waits_for_confirmation() {
         egui::Rect::EVERYTHING,
     );
 
-    assert!(app.pending_library_remove.is_some());
+    assert_eq!(
+        app.active_modal,
+        Some(ActiveModal::RemoveLibraryAssets {
+            asset_ids: vec![source_item.require_loaded_asset().id],
+        })
+    );
     app.flush_persistence();
     assert_eq!(library.load_placements().unwrap().len(), 1);
 
-    app.confirm_pending_library_remove();
+    app.confirm_active_modal(&ctx);
 
-    assert!(app.pending_library_remove.is_none());
+    assert_eq!(app.active_modal, None);
     app.flush_persistence();
     assert!(library.load_placements().unwrap().is_empty());
     assert!(source_item.require_loaded_asset().original_path.exists());
@@ -1108,7 +1113,7 @@ fn update_action_runs_offline_discovery_on_the_next_frame() {
     app.handle_update_action_click(&ctx);
 
     assert!(
-        app.last_manual_update_check.is_some(),
+        !app.updates.about_view().check_enabled,
         "settings click must queue a manual update check"
     );
     assert!(
@@ -1118,7 +1123,7 @@ fn update_action_runs_offline_discovery_on_the_next_frame() {
     let mut harness = app_full_harness(app);
     harness.step();
     assert_eq!(
-        harness.state().update_service.state(),
+        harness.state().updates.state(),
         &crate::updater::UpdateState::Failed {
             reason: "Release discovery failed".to_owned(),
             version: None,

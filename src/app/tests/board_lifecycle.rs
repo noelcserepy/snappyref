@@ -82,9 +82,10 @@ fn debounced_canvas_persistence_defers_session_only_viewport_changes() {
     app.flush_persistence();
     let session = library.load_user_session().unwrap();
     assert_ne!(session.viewport.camera_pan_x, 10.0);
-    assert!(app.pending_user_session.is_some());
+    assert!(app.pending_user_session_save.is_some());
 
-    app.pending_user_session_save_at = Some(Instant::now() - Duration::from_millis(1));
+    app.pending_user_session_save.as_mut().unwrap().save_at =
+        Instant::now() - Duration::from_millis(1);
     app.persist_canvas_changes_debounced(&ctx);
 
     app.flush_persistence();
@@ -92,7 +93,7 @@ fn debounced_canvas_persistence_defers_session_only_viewport_changes() {
     assert_eq!(session.viewport.camera_pan_x, 10.0);
     assert_eq!(session.viewport.camera_pan_y, 20.0);
     assert_eq!(session.viewport.camera_zoom, 1.75);
-    assert!(app.pending_user_session.is_none());
+    assert!(app.pending_user_session_save.is_none());
 }
 
 #[test]
@@ -655,7 +656,7 @@ fn deleting_inactive_board_after_queued_resolution_restores_resolved_placement()
     );
 
     app.request_board_delete(second.id, second.name.clone());
-    app.confirm_pending_board_delete(&ctx);
+    app.confirm_active_modal(&ctx);
     trigger_connection
         .execute_batch("DROP TRIGGER fail_resolution_history")
         .unwrap();
@@ -727,7 +728,7 @@ fn deleting_active_queued_board_uses_accepted_queued_fallback() {
     let deleted_id = app.active_board_id;
 
     app.request_board_delete(deleted_id, "Board 3".to_owned());
-    app.confirm_pending_board_delete(&ctx);
+    app.confirm_active_modal(&ctx);
 
     let active_after_delete = app.active_board_id;
     let deleted_identity_visible = app
@@ -805,7 +806,7 @@ fn deleting_active_board_restores_accepted_fallback_content_while_persistence_re
     let deleted_id = app.active_board_id;
 
     app.request_board_delete(deleted_id, "Board 2".to_owned());
-    app.confirm_pending_board_delete(&ctx);
+    app.confirm_active_modal(&ctx);
 
     let active_after_delete = app.active_board_id;
     let fallback_name_after_delete = app.board_summaries()[0].board.name.clone();
@@ -1058,13 +1059,19 @@ fn board_delete_requires_confirmation_before_archiving_active_board() {
 
     app.request_board_delete(second.id, second.name.clone());
 
-    assert!(app.pending_board_delete.is_some());
+    assert_eq!(
+        app.active_modal,
+        Some(ActiveModal::DeleteBoard {
+            board_id: second.id,
+            board_name: second.name.clone(),
+        })
+    );
     app.flush_persistence();
     assert_eq!(library.list_boards().unwrap().len(), 2);
 
-    app.confirm_pending_board_delete(&ctx);
+    app.confirm_active_modal(&ctx);
 
-    assert!(app.pending_board_delete.is_none());
+    assert_eq!(app.active_modal, None);
     assert!(app.sidebar_open);
     assert_eq!(app.active_board_id, first.id);
     app.flush_persistence();
@@ -1092,9 +1099,9 @@ fn board_delete_confirmation_keeps_sidebar_open_and_removes_inactive_board() {
     app.sidebar_open = true;
 
     app.request_board_delete(second.id, second.name.clone());
-    app.confirm_pending_board_delete(&ctx);
+    app.confirm_active_modal(&ctx);
 
-    assert!(app.pending_board_delete.is_none());
+    assert_eq!(app.active_modal, None);
     assert!(app.sidebar_open);
     assert_eq!(app.active_board_id, first.id);
     app.flush_persistence();
@@ -1251,7 +1258,7 @@ fn board_delete_undo_restores_document_view_history_and_active_fallback() {
     );
 
     app.request_board_delete(second.id, second.name.clone());
-    app.confirm_pending_board_delete(&ctx);
+    app.confirm_active_modal(&ctx);
 
     assert_eq!(app.active_board_id, first.id);
     app.flush_persistence();
@@ -1357,14 +1364,15 @@ fn board_delete_modal_click_routes_through_egui_layers() {
         if app.should_block_sidebar_input() {
             block_sidebar_input(ctx, sidebar_rect(screen_rect));
         }
-        app.show_board_delete_confirmation(ctx);
+        app.show_active_modal(ctx);
     });
 
     harness.get_by_label("Delete board").click();
     harness.run();
 
-    assert!(
-        harness.state().pending_board_delete.is_none(),
+    assert_eq!(
+        harness.state().active_modal,
+        None,
         "the modal should receive the delete-button click"
     );
     assert!(harness.state().sidebar_open);
@@ -1394,7 +1402,7 @@ fn board_sidebar_stays_clickable_after_delete_modal_confirms() {
     app.request_board_delete(second.id, second.name.clone());
     let mut harness = app_harness(app, |ctx, app| {
         render_sidebar_for_test(ctx, app);
-        app.show_board_delete_confirmation(ctx);
+        app.show_active_modal(ctx);
     });
 
     harness.get_by_label("Delete board").click();
@@ -1464,19 +1472,25 @@ fn board_delete_modal_blocks_sidebar_board_switches_until_closed() {
     app.request_board_delete(second.id, second.name.clone());
     let mut harness = app_harness(app, |ctx, app| {
         render_sidebar_for_test(ctx, app);
-        app.show_board_delete_confirmation(ctx);
+        app.show_active_modal(ctx);
     });
 
     harness.get_by_label("Board Second").click();
     harness.run();
 
     assert_eq!(harness.state().active_board_id, first.id);
-    assert!(harness.state().pending_board_delete.is_some());
+    assert_eq!(
+        harness.state().active_modal,
+        Some(ActiveModal::DeleteBoard {
+            board_id: second.id,
+            board_name: second.name.clone(),
+        })
+    );
 
     harness.get_by_label("Cancel").click();
     harness.run();
 
-    assert!(harness.state().pending_board_delete.is_none());
+    assert_eq!(harness.state().active_modal, None);
     harness.get_by_label("Board Second").click();
     harness.run();
 
@@ -1500,7 +1514,7 @@ fn board_delete_modal_blocks_sidebar_tabs_and_settings() {
     app.request_board_delete(second.id, second.name.clone());
     let mut harness = app_harness(app, |ctx, app| {
         render_sidebar_for_test(ctx, app);
-        app.show_board_delete_confirmation(ctx);
+        app.show_active_modal(ctx);
     });
 
     harness.get_by_label("Settings").click();
@@ -1528,7 +1542,13 @@ fn board_delete_modal_blocks_sidebar_tabs_and_settings() {
     assert_eq!(harness.state().sidebar_tab, SidebarTab::Settings);
     assert_eq!(harness.state().canvas.background(), CanvasBackground::Grid);
     assert_eq!(harness.state().settings.rotation_snap_degrees, 15.0);
-    assert!(harness.state().pending_board_delete.is_some());
+    assert_eq!(
+        harness.state().active_modal,
+        Some(ActiveModal::DeleteBoard {
+            board_id: second.id,
+            board_name: second.name,
+        })
+    );
 }
 
 #[test]
@@ -1835,11 +1855,11 @@ fn deleting_last_board_is_rejected_and_cancel_preserves_content() {
     let mut app = test_app(Some(library.clone()));
     app.refresh_board_summaries();
     app.request_board_delete(board.id, board.name.clone());
-    app.cancel_pending_board_delete();
-    assert!(app.pending_board_delete.is_none());
+    app.cancel_active_modal();
+    assert_eq!(app.active_modal, None);
     assert_eq!(library.list_boards().unwrap(), vec![board.clone()]);
     app.request_board_delete(board.id, board.name.clone());
-    app.confirm_pending_board_delete(&egui::Context::default());
+    app.confirm_active_modal(&egui::Context::default());
     app.flush_persistence();
     assert_eq!(app.status, "cannot delete the last board");
     assert_eq!(app.active_board_id, board.id);
@@ -1875,7 +1895,7 @@ fn dialog_keyboard_confirms_primary_but_requires_a_click_to_delete() {
     let second = library.fixture_board("Keep").unwrap();
     let mut app = test_app(Some(library.clone()));
     app.request_board_delete(second.id, "Keep".to_owned());
-    let mut harness = app_harness(app, |ctx, app| app.show_board_delete_confirmation(ctx));
+    let mut harness = app_harness(app, |ctx, app| app.show_active_modal(ctx));
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
     assert!(harness.query_by_label("Delete board").is_some());
@@ -1918,4 +1938,29 @@ fn dialog_keyboard_confirms_primary_but_requires_a_click_to_delete() {
             .collect::<Vec<_>>(),
         vec!["My Board"]
     );
+}
+
+#[test]
+fn active_modal_renders_only_explicit_dialog_before_first_launch_prompt() {
+    let root = TempRoot::new("snappyref-active-modal-precedence");
+    let library = Library::initialize(root.to_path_buf()).unwrap();
+    let second = library.fixture_board("Keep").unwrap();
+    let mut app = test_app(Some(library));
+    app.search
+        .set_local_model_store_status_for_test(LocalModelStoreStatus::Missing);
+    app.settings.semantic_search_first_launch_prompt_seen = false;
+    app.request_board_delete(second.id, second.name);
+
+    let mut harness = app_harness(app, |ctx, app| app.show_active_modal(ctx));
+    harness.step();
+
+    assert!(harness.query_by_label("Delete board").is_some());
+    assert!(harness.query_by_label("Enable").is_none());
+
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+
+    assert!(harness.query_by_label("Delete board").is_none());
+    assert!(harness.query_by_label("Enable").is_some());
 }
