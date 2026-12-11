@@ -62,6 +62,34 @@ impl CanvasState {
         self.interaction.selected_annotation_ids.clone()
     }
 
+    /// Deduplicated library asset IDs backing the currently selected placements.
+    pub(crate) fn selected_removable_asset_ids(&self) -> Vec<i64> {
+        let mut asset_ids = Vec::new();
+        for &placement_id in &self.interaction.selected_placement_ids {
+            if let Some(asset_id) = self
+                .placement_by_id(placement_id)
+                .and_then(Placement::asset_id)
+                && !asset_ids.contains(&asset_id)
+            {
+                asset_ids.push(asset_id);
+            }
+        }
+        asset_ids
+    }
+
+    /// The single loaded image asset that can pivot a visual search: exactly one
+    /// selected placement with a loaded asset and no selected annotations.
+    pub(crate) fn selected_search_pivot_asset_id(&self) -> Option<i64> {
+        if self.interaction.selected_placement_ids.len() != 1
+            || !self.interaction.selected_annotation_ids.is_empty()
+        {
+            return None;
+        }
+        self.placement_by_id(self.interaction.selected_placement_ids[0])?
+            .loaded_asset()
+            .map(|asset| asset.id)
+    }
+
     pub fn next_annotation_style(&self) -> super::super::annotation_style::AnnotationStyle {
         self.interaction.next_annotation_style
     }
@@ -109,12 +137,16 @@ impl CanvasState {
     }
 
     pub fn selected_center_world(&self) -> Option<egui::Pos2> {
+        self.placement_center_world(&self.interaction.selected_placement_ids)
+    }
+
+    pub(in crate::canvas) fn placement_center_world(&self, ids: &[i64]) -> Option<egui::Pos2> {
         let mut min = egui::Pos2::new(f32::INFINITY, f32::INFINITY);
         let mut max = egui::Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
         let mut found = false;
 
         for image in &self.document.placements {
-            if !self.is_selected(image.state.id) {
+            if !ids.contains(&image.state.id) {
                 continue;
             }
 
@@ -348,6 +380,19 @@ impl CanvasState {
         self.interaction.selected_placement_ids.push(placement_id);
         self.interaction.selected_group_ids.clear();
         self.interaction.selected_annotation_ids.clear();
+        self.expand_group_selection();
+        self.interaction.editing_text_annotation_id = None;
+        self.interaction.end_transform_gesture();
+        self.prune_cached_pixels_to_selected_items();
+    }
+
+    pub(in crate::canvas) fn set_single_annotation_selection(&mut self, annotation_id: i64) {
+        self.finish_textbox_edit();
+        self.interaction.selected_placement_ids.clear();
+        self.interaction.selected_group_ids.clear();
+        self.interaction.editing_group_id = None;
+        self.interaction.selected_annotation_ids.clear();
+        self.interaction.selected_annotation_ids.push(annotation_id);
         self.expand_group_selection();
         self.interaction.editing_text_annotation_id = None;
         self.interaction.end_transform_gesture();

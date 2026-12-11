@@ -16,6 +16,34 @@ impl CanvasState {
                 })
             })
     }
+
+    /// Whether `id` can join a Group: a committed placement or a rect-shaped
+    /// annotation (label or rectangle).
+    pub(crate) fn is_group_eligible(&self, id: i64) -> bool {
+        self.placement_by_id(id)
+            .is_some_and(|p| p.lifecycle == crate::data::PlacementLifecycle::Committed)
+            || self
+                .annotation_by_id(id)
+                .is_some_and(|a| a.kind.is_rect() && self.group_member_geometry(id).is_some())
+    }
+
+    pub(crate) fn selected_group_eligible_ids(&self) -> Vec<i64> {
+        self.interaction
+            .selected_placement_ids
+            .iter()
+            .chain(&self.interaction.selected_annotation_ids)
+            .copied()
+            .filter(|&id| self.is_group_eligible(id))
+            .collect()
+    }
+
+    pub(crate) fn has_selected_group_eligible_item(&self) -> bool {
+        self.interaction
+            .selected_placement_ids
+            .iter()
+            .chain(&self.interaction.selected_annotation_ids)
+            .any(|&id| self.is_group_eligible(id))
+    }
     /// Writes a scaled layout onto `group` and its members. The caller stores
     /// `group`, so a gesture can keep it out of history until release.
     pub(crate) fn apply_group_layout(

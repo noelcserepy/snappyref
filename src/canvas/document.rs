@@ -17,10 +17,17 @@ use crate::data::{
 };
 use crate::placement::arrangement::PlacementArrangementInput;
 
-#[derive(Clone, Copy)]
-enum StackEnd {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StackEnd {
     Front,
     Back,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArrangeLayout {
+    Compact,
+    Horizontal,
+    Vertical,
 }
 
 impl CanvasState {
@@ -507,66 +514,120 @@ impl CanvasState {
         Some(on)
     }
 
-    pub fn arrange_selected_horizontal(&mut self, gap: f32) -> usize {
-        let mut items = self.selected_arrangement_blocks(self.selected_arrangement_inputs());
-        if items.len() <= 1 {
-            return self.arrangement_image_count(&items);
-        }
+    /// Whether the selection has enough arrangement blocks (or a multi-image
+    /// lone Group that reports its image count without moving).
+    pub(crate) fn can_arrange_selection(&self) -> bool {
+        self.interaction.selected_placement_ids.len() > 1
+            || self
+                .selected_arrangement_blocks(self.selected_arrangement_inputs())
+                .len()
+                > 1
+    }
 
-        items.sort_by(|left, right| left.center().x.total_cmp(&right.center().x));
-        let current_center = self.selected_center_world().unwrap_or(egui::Pos2::ZERO);
-        let Some((placements, total_width, total_height)) =
-            crate::placement::arrangement::horizontal_layout(&items, gap)
-        else {
-            return 0;
-        };
-        let local_center = egui::pos2(total_width * 0.5, total_height * 0.5);
-        self.apply_arrangement(
-            placements,
-            current_center.to_vec2() - local_center.to_vec2(),
-        )
+    pub fn arrange_selected_horizontal(&mut self, gap: f32) -> usize {
+        self.arrange_selected(ArrangeLayout::Horizontal, gap)
     }
 
     pub fn arrange_selected_vertical(&mut self, gap: f32) -> usize {
-        let mut items = self.selected_arrangement_blocks(self.selected_arrangement_inputs());
-        if items.len() <= 1 {
-            return self.arrangement_image_count(&items);
-        }
-
-        items.sort_by(|left, right| left.center().y.total_cmp(&right.center().y));
-        let current_center = self.selected_center_world().unwrap_or(egui::Pos2::ZERO);
-        let Some((placements, total_width, total_height)) =
-            crate::placement::arrangement::vertical_layout(&items, gap)
-        else {
-            return 0;
-        };
-        let local_center = egui::pos2(total_width * 0.5, total_height * 0.5);
-        self.apply_arrangement(
-            placements,
-            current_center.to_vec2() - local_center.to_vec2(),
-        )
+        self.arrange_selected(ArrangeLayout::Vertical, gap)
     }
 
     pub fn arrange_selected_compact(&mut self, gap: f32) -> usize {
-        let items = self.selected_arrangement_blocks(self.selected_compact_input_items());
+        self.arrange_selected(ArrangeLayout::Compact, gap)
+    }
+
+    pub(crate) fn arrange_selected(&mut self, layout: ArrangeLayout, gap: f32) -> usize {
+        let raw_items = match layout {
+            ArrangeLayout::Compact => self.selected_compact_input_items(),
+            ArrangeLayout::Horizontal | ArrangeLayout::Vertical => {
+                self.selected_arrangement_inputs()
+            }
+        };
+        let items = self.selected_arrangement_blocks(raw_items);
+        let current_center = match layout {
+            ArrangeLayout::Compact => self.source_center_for_arrangement_inputs(&items),
+            ArrangeLayout::Horizontal | ArrangeLayout::Vertical => self
+                .selected_center_world()
+                .or_else(|| self.source_center_for_arrangement_inputs(&items)),
+        }
+        .unwrap_or(egui::Pos2::ZERO);
+        self.arrange_blocks(items, layout, current_center, gap)
+    }
+
+    pub(crate) fn arrange_placements(
+        &mut self,
+        ids: &[i64],
+        layout: ArrangeLayout,
+        gap: f32,
+    ) -> usize {
+        let items = match layout {
+            ArrangeLayout::Compact => self.compact_input_items_for_ids(ids),
+            ArrangeLayout::Horizontal | ArrangeLayout::Vertical => {
+                self.arrangement_inputs_for_ids(ids)
+            }
+        };
+        let current_center = match layout {
+            ArrangeLayout::Compact => self.source_center_for_arrangement_inputs(&items),
+            ArrangeLayout::Horizontal | ArrangeLayout::Vertical => self
+                .placement_center_world(ids)
+                .or_else(|| self.source_center_for_arrangement_inputs(&items)),
+        }
+        .unwrap_or(egui::Pos2::ZERO);
+        self.arrange_blocks(items, layout, current_center, gap)
+    }
+
+    fn arrange_blocks(
+        &mut self,
+        mut items: Vec<PlacementArrangementInput>,
+        layout: ArrangeLayout,
+        current_center: egui::Pos2,
+        gap: f32,
+    ) -> usize {
         if items.len() <= 1 {
             return self.arrangement_image_count(&items);
         }
 
-        let current_center = self
-            .source_center_for_arrangement_inputs(&items)
-            .unwrap_or(egui::Pos2::ZERO);
-
-        let Some(layout) = crate::placement::arrangement::best_user_compact_layout(&items, gap)
-        else {
-            return 0;
-        };
-        let local_center = egui::pos2(layout.width * 0.5, layout.height * 0.5);
-        self.apply_compact_arrangement(
-            layout.placements,
-            layout.scale_factors,
-            current_center.to_vec2() - local_center.to_vec2(),
-        )
+        match layout {
+            ArrangeLayout::Horizontal => {
+                items.sort_by(|left, right| left.center().x.total_cmp(&right.center().x));
+                let Some((placements, total_width, total_height)) =
+                    crate::placement::arrangement::horizontal_layout(&items, gap)
+                else {
+                    return 0;
+                };
+                let local_center = egui::pos2(total_width * 0.5, total_height * 0.5);
+                self.apply_arrangement(
+                    placements,
+                    current_center.to_vec2() - local_center.to_vec2(),
+                )
+            }
+            ArrangeLayout::Vertical => {
+                items.sort_by(|left, right| left.center().y.total_cmp(&right.center().y));
+                let Some((placements, total_width, total_height)) =
+                    crate::placement::arrangement::vertical_layout(&items, gap)
+                else {
+                    return 0;
+                };
+                let local_center = egui::pos2(total_width * 0.5, total_height * 0.5);
+                self.apply_arrangement(
+                    placements,
+                    current_center.to_vec2() - local_center.to_vec2(),
+                )
+            }
+            ArrangeLayout::Compact => {
+                let Some(layout) =
+                    crate::placement::arrangement::best_user_compact_layout(&items, gap)
+                else {
+                    return 0;
+                };
+                let local_center = egui::pos2(layout.width * 0.5, layout.height * 0.5);
+                self.apply_compact_arrangement(
+                    layout.placements,
+                    layout.scale_factors,
+                    current_center.to_vec2() - local_center.to_vec2(),
+                )
+            }
+        }
     }
 
     pub fn arrange_selected_compact_preserving_sizes(&mut self, gap: f32) -> usize {
@@ -913,17 +974,31 @@ impl CanvasState {
         }
     }
 
-    fn restack_selection(&mut self, end: StackEnd) -> bool {
-        let selected = self.selected_canvas_stack_items();
-        if selected.is_empty() {
+    pub(crate) fn stack_item_for_id(&self, id: i64) -> Option<CanvasStackItem> {
+        if self.placement_by_id(id).is_some() {
+            Some(CanvasStackItem::Placement(id))
+        } else if self.annotation_by_id(id).is_some() {
+            Some(CanvasStackItem::Annotation(id))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn restack_items(&mut self, items: &[CanvasStackItem], end: StackEnd) -> bool {
+        let target = items
+            .iter()
+            .copied()
+            .filter(|item| self.stack_item_exists(*item))
+            .collect::<Vec<_>>();
+        if target.is_empty() {
             return false;
         }
 
         let ordered = self.ordered_canvas_items_back_to_front();
-        let mut rest = Vec::with_capacity(ordered.len().saturating_sub(selected.len()));
-        let mut picked = Vec::with_capacity(selected.len());
+        let mut rest = Vec::with_capacity(ordered.len().saturating_sub(target.len()));
+        let mut picked = Vec::with_capacity(target.len());
         for item in ordered {
-            if selected.contains(&item) {
+            if target.contains(&item) {
                 picked.push(item);
             } else {
                 rest.push(item);
@@ -947,6 +1022,11 @@ impl CanvasState {
         self.document.stack_order = next_order;
         self.document.stack_order_dirty = true;
         true
+    }
+
+    fn restack_selection(&mut self, end: StackEnd) -> bool {
+        let selected = self.selected_canvas_stack_items();
+        self.restack_items(&selected, end)
     }
 
     fn selected_canvas_stack_items(&self) -> Vec<CanvasStackItem> {
@@ -1108,10 +1188,14 @@ impl CanvasState {
     }
 
     pub(crate) fn selected_arrangement_inputs(&self) -> Vec<PlacementArrangementInput> {
+        self.arrangement_inputs_for_ids(&self.interaction.selected_placement_ids)
+    }
+
+    fn arrangement_inputs_for_ids(&self, ids: &[i64]) -> Vec<PlacementArrangementInput> {
         self.document
             .placements
             .iter()
-            .filter(|image| self.is_selected(image.state.id))
+            .filter(|image| ids.contains(&image.state.id))
             .map(|image| {
                 let display_size = image.state.geometry.scaled_size();
                 let rotated_display_size =
@@ -1189,10 +1273,14 @@ impl CanvasState {
     }
 
     fn selected_compact_input_items(&self) -> Vec<PlacementArrangementInput> {
+        self.compact_input_items_for_ids(&self.interaction.selected_placement_ids)
+    }
+
+    fn compact_input_items_for_ids(&self, ids: &[i64]) -> Vec<PlacementArrangementInput> {
         self.document
             .placements
             .iter()
-            .filter(|image| self.is_selected(image.state.id))
+            .filter(|image| ids.contains(&image.state.id))
             .map(|image| image.compact_arrangement_input())
             .collect()
     }

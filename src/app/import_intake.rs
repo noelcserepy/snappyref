@@ -146,6 +146,9 @@ impl SnappyRefApp {
     }
 
     pub(super) fn handle_clipboard_paste(&mut self, ctx: &egui::Context, screen_rect: egui::Rect) {
+        if !self.board_keyboard_input_allowed(ctx) {
+            return;
+        }
         let paste_text = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
                 egui::Event::Paste(text) => Some(text.clone()),
@@ -153,7 +156,12 @@ impl SnappyRefApp {
             })
         });
         let paste_requested = paste_text.is_some()
-            || ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::V));
+            || ctx.input(|input| {
+                input.modifiers.command
+                    && !input.modifiers.alt
+                    && !input.modifiers.shift
+                    && input.key_pressed(egui::Key::V)
+            });
         if !paste_requested {
             return;
         }

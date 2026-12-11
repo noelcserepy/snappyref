@@ -10,7 +10,7 @@ use super::{
     about,
 };
 use crate::app::TOGGLE_ALWAYS_ON_TOP;
-use crate::data::{AiControlAccess, CanvasBackground, PointerMode};
+use crate::data::{AiControlAccess, CanvasBackground, PointerMode, WorkspaceSettings};
 use crate::ui::{card, theme};
 
 /// Two controls side by side on the card's inner column.
@@ -253,7 +253,7 @@ struct Number {
     tooltip: &'static str,
     unit: &'static str,
     icon: Icon,
-    max: f32,
+    clamp: fn(f32) -> f32,
 }
 
 impl Number {
@@ -263,7 +263,7 @@ impl Number {
         tooltip: "rotation snap",
         unit: "°",
         icon: Icon::Rotation,
-        max: 180.0,
+        clamp: WorkspaceSettings::clamp_rotation_snap_degrees,
     };
     const PLACEMENT_GAP: Number = Number {
         name: "Placement gap",
@@ -271,7 +271,7 @@ impl Number {
         tooltip: "placement gap",
         unit: "px",
         icon: Icon::Gap,
-        max: 128.0,
+        clamp: WorkspaceSettings::clamp_placement_gap,
     };
 }
 
@@ -289,7 +289,7 @@ fn number(ui: &mut egui::Ui, spec: Number, value: &mut f32) -> bool {
             |p, r, ink| icons::paint(p, r.center(), spec.icon, ink),
         );
         if let Some(n) = scrubbed {
-            *value = n.min(spec.max);
+            *value = (spec.clamp)(n);
         }
         let muted = |text| {
             RichText::new(text)
@@ -321,7 +321,7 @@ fn number(ui: &mut egui::Ui, spec: Number, value: &mut f32) -> bool {
             .and_then(|text| text.trim().parse::<f32>().ok())
             .filter(|n| n.is_finite())
         {
-            *value = n.clamp(0.0, spec.max);
+            *value = (spec.clamp)(n);
         }
         ui.label(muted(spec.unit));
     });

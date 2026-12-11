@@ -116,6 +116,19 @@ pub struct WorkspaceSettings {
     pub last_update_check_at: Option<u64>,
 }
 
+impl WorkspaceSettings {
+    pub const MAX_PLACEMENT_GAP: f32 = 128.0;
+    pub const MAX_ROTATION_SNAP_DEGREES: f32 = 180.0;
+
+    pub fn clamp_placement_gap(value: f32) -> f32 {
+        value.clamp(0.0, Self::MAX_PLACEMENT_GAP)
+    }
+
+    pub fn clamp_rotation_snap_degrees(value: f32) -> f32 {
+        value.clamp(0.0, Self::MAX_ROTATION_SNAP_DEGREES)
+    }
+}
+
 fn default_placement_gap() -> f32 {
     DEFAULT_PLACEMENT_GAP
 }

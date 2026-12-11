@@ -36,13 +36,13 @@ mod updates;
 
 use updates::UpdateFlow;
 
-use shortcuts::{
-    ArrangementAction, SupportedShortcutAction, delete_shortcut_pressed, settle_direction_pressed,
-    shortcut_pressed,
-};
+use crate::canvas::ArrangeLayout;
 pub(crate) use shortcuts::{
     BOARD_DIGITS, CORE_SHORTCUTS, LAYOUT_AND_HISTORY_SHORTCUTS, NEW_BOARD, SupportedShortcut,
     TOGGLE_ALWAYS_ON_TOP, TOGGLE_SIDEBAR, UNGROUP,
+};
+use shortcuts::{
+    SupportedShortcutAction, delete_shortcut_pressed, settle_direction_pressed, shortcut_pressed,
 };
 
 #[derive(Clone, Debug)]
@@ -496,6 +496,16 @@ impl SnappyRefApp {
         self.visible_modal().is_some()
     }
 
+    /// Single admission policy for board-level keyboard routes (history,
+    /// clipboard copy/paste, board shortcuts, and selection shortcuts):
+    /// modals, search, the group picker, and focused text fields own keyboard input.
+    pub(super) fn board_keyboard_input_allowed(&self, ctx: &egui::Context) -> bool {
+        !self.modal_open()
+            && !self.search.is_open()
+            && !self.canvas.group_picker_open()
+            && !ctx.text_edit_focused()
+    }
+
     fn should_block_sidebar_input(&self) -> bool {
         self.sidebar_open && self.modal_open()
     }
@@ -518,10 +528,7 @@ impl SnappyRefApp {
                 self.sidebar_open = session.sidebar_open;
                 self.sidebar_tab = sidebar_tab_from_session(&session.sidebar_tab);
                 self.search.set_recent_searches(session.recent_searches);
-                self.canvas
-                    .set_rotation_snap_degrees(self.settings.rotation_snap_degrees);
-                self.canvas.set_placement_gap(self.settings.placement_gap);
-                self.canvas.set_pointer_mode(self.settings.pointer_mode);
+                self.sync_canvas_settings();
                 self.updates
                     .seed_last_check_completed_at(self.settings.last_update_check_at);
                 self.board_editing
@@ -551,6 +558,9 @@ impl SnappyRefApp {
     }
 
     fn handle_clipboard_copy(&mut self, ctx: &egui::Context) {
+        if !self.board_keyboard_input_allowed(ctx) {
+            return;
+        }
         let copy_requested = ctx.input(|input| {
             input
                 .events
@@ -617,18 +627,7 @@ impl SnappyRefApp {
     }
 
     fn request_selected_assets_library_remove(&mut self) {
-        let mut asset_ids = Vec::new();
-        for placement_id in self.canvas.selected_placement_ids() {
-            if let Some(asset_id) = self
-                .canvas
-                .placement_for_id(placement_id)
-                .and_then(|placement| placement.asset_id())
-                && !asset_ids.contains(&asset_id)
-            {
-                asset_ids.push(asset_id);
-            }
-        }
-
+        let asset_ids = self.canvas.selected_removable_asset_ids();
         if asset_ids.is_empty() {
             return;
         }
@@ -697,22 +696,20 @@ impl SnappyRefApp {
     }
 
     fn handle_selection_shortcuts(&mut self, ctx: &egui::Context, screen_rect: egui::Rect) {
-        if self.modal_open() || self.search.is_open() || self.canvas.group_picker_open() {
-            return;
-        }
-
-        if ctx.egui_wants_keyboard_input() {
+        if !self.board_keyboard_input_allowed(ctx) || ctx.egui_wants_keyboard_input() {
             return;
         }
 
         if ctx.input(|i| i.key_pressed(egui::Key::G)) {
             let modifiers = ctx.input(|i| i.modifiers);
-            if modifiers.command && modifiers.shift {
-                self.ungroup_selection();
-            } else if modifiers.command {
-                self.group_selection();
-            } else if !modifiers.alt && !modifiers.shift {
-                self.open_group_picker();
+            if !modifiers.alt {
+                if modifiers.command && modifiers.shift {
+                    self.ungroup_selection();
+                } else if modifiers.command {
+                    self.group_selection();
+                } else if !modifiers.shift {
+                    self.open_group_picker();
+                }
             }
             return;
         }
@@ -720,15 +717,19 @@ impl SnappyRefApp {
             self.canvas.escape_group_dock(ctx);
         }
 
-        let select_all_requested =
-            ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::A));
+        let select_all_requested = ctx.input(|input| {
+            input.modifiers.command
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+                && input.key_pressed(egui::Key::A)
+        });
         if select_all_requested {
             self.canvas.select_all_content();
             return;
         }
 
         if let Some(direction) = settle_direction_pressed(ctx)
-            && self.canvas.selected_placement_ids().len() > 1
+            && self.canvas.can_arrange_selection()
         {
             apply_settle_arrangement(
                 &mut self.canvas,
@@ -806,11 +807,11 @@ impl SnappyRefApp {
                 SupportedShortcutAction::ToggleAlwaysOnTop => {
                     self.set_always_on_top(ctx, !self.settings.always_on_top);
                 }
-                SupportedShortcutAction::Arrange(action) => {
-                    if self.canvas.selected_placement_ids().len() > 1 {
+                SupportedShortcutAction::Arrange(layout) => {
+                    if self.canvas.can_arrange_selection() {
                         apply_arrangement_action(
                             &mut self.canvas,
-                            action,
+                            layout,
                             self.settings.placement_gap,
                             &mut self.status,
                         );
@@ -841,23 +842,23 @@ impl SnappyRefApp {
     }
 
     fn handle_board_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.modal_open() || self.search.is_open() {
+        if !self.board_keyboard_input_allowed(ctx) {
             return;
         }
 
-        if ctx.text_edit_focused() {
-            return;
-        }
-
-        let create_requested =
-            ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::N));
+        let create_requested = ctx.input(|input| {
+            input.modifiers.command
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+                && input.key_pressed(egui::Key::N)
+        });
         if create_requested {
             self.create_and_switch_board(false);
             return;
         }
 
         let requested_index = ctx.input(|input| {
-            if !input.modifiers.command {
+            if !input.modifiers.command || input.modifiers.alt || input.modifiers.shift {
                 return None;
             }
             [
@@ -1102,12 +1103,37 @@ impl SnappyRefApp {
         }
     }
 
+    pub(super) fn sync_canvas_settings(&mut self) {
+        self.canvas
+            .set_rotation_snap_degrees(self.settings.rotation_snap_degrees);
+        self.canvas.set_placement_gap(self.settings.placement_gap);
+        self.canvas.set_pointer_mode(self.settings.pointer_mode);
+    }
+
+    pub(super) fn apply_settings_side_effects(
+        &mut self,
+        ctx: &egui::Context,
+        always_on_top_before: bool,
+    ) {
+        self.sync_canvas_settings();
+        if self.settings.always_on_top != always_on_top_before {
+            self.apply_always_on_top_window_level(ctx);
+        }
+        self.sync_control_server(ctx);
+        self.search.sync_service(
+            self.library.as_ref(),
+            &mut self.status,
+            self.settings.canvas_image_max_side,
+        );
+    }
+
     fn set_always_on_top(&mut self, ctx: &egui::Context, enabled: bool) {
         if self.settings.always_on_top == enabled {
             return;
         }
+        let always_on_top_before = self.settings.always_on_top;
         self.settings.always_on_top = enabled;
-        self.apply_always_on_top_window_level(ctx);
+        self.apply_settings_side_effects(ctx, always_on_top_before);
         self.save_user_session();
     }
 
@@ -1177,21 +1203,16 @@ impl eframe::App for SnappyRefApp {
         ui.set_clip_rect(screen_rect);
         ui.expand_to_include_rect(screen_rect);
         // A dialog owns the keyboard: shortcuts must not change what it asks about.
-        let modal_open = self.modal_open();
-        if !modal_open {
-            self.handle_history_shortcuts(ui.ctx());
-        }
+        self.handle_history_shortcuts(ui.ctx());
         if self.drive_perf_scenario(ui.ctx(), screen_rect) {
             return;
         }
 
-        if !modal_open {
-            self.handle_clipboard_copy(ui.ctx());
-            self.handle_clipboard_paste(ui.ctx(), screen_rect);
-        }
+        self.handle_clipboard_copy(ui.ctx());
+        self.handle_clipboard_paste(ui.ctx(), screen_rect);
         self.handle_hovered_files(ui, screen_rect);
         self.handle_dropped_files(ui, screen_rect);
-        if !modal_open {
+        if !self.modal_open() {
             self.search.handle_shortcut(
                 ui.ctx(),
                 self.library.as_ref(),
@@ -1209,10 +1230,7 @@ impl eframe::App for SnappyRefApp {
         if self.should_block_sidebar_input() {
             block_sidebar_input(ui.ctx(), sidebar_rect(screen_rect));
         }
-        self.canvas
-            .set_rotation_snap_degrees(self.settings.rotation_snap_degrees);
-        self.canvas.set_placement_gap(self.settings.placement_gap);
-        self.canvas.set_pointer_mode(self.settings.pointer_mode);
+        self.sync_canvas_settings();
         let visible_canvas_rect = self.visible_canvas_screen_rect(screen_rect);
         self.search.prepare_canvas_provisional_batch(
             ui.ctx(),
@@ -1268,6 +1286,8 @@ impl eframe::App for SnappyRefApp {
             self.status = error;
         }
         let board_summaries = self.board_editing.documents.summaries();
+        let can_delete_boards =
+            crate::active_board::lifecycle::BoardLifecycle::can_delete_boards(board_summaries);
         let about = self.updates.about_view();
         let semantic_search = self.semantic_search_settings_status();
         let always_on_top_before = self.settings.always_on_top;
@@ -1281,6 +1301,7 @@ impl eframe::App for SnappyRefApp {
             &mut self.canvas,
             board_summaries,
             self.active_board_id,
+            can_delete_boards,
             &about,
             &semantic_search,
         );
@@ -1306,15 +1327,7 @@ impl eframe::App for SnappyRefApp {
         }
         if sidebar_result.settings_changed {
             self.sidebar_open = true;
-            if self.settings.always_on_top != always_on_top_before {
-                self.apply_always_on_top_window_level(ui.ctx());
-            }
-            self.sync_control_server(ui.ctx());
-            self.search.sync_service(
-                self.library.as_ref(),
-                &mut self.status,
-                self.settings.canvas_image_max_side,
-            );
+            self.apply_settings_side_effects(ui.ctx(), always_on_top_before);
         }
         if sidebar_result.update_action_clicked {
             self.handle_update_action_click(ui.ctx());
@@ -1358,21 +1371,21 @@ impl eframe::App for SnappyRefApp {
 
 fn apply_arrangement_action(
     canvas: &mut crate::canvas::CanvasState,
-    action: ArrangementAction,
+    layout: ArrangeLayout,
     gap: f32,
     status: &mut String,
 ) {
-    let arranged = match action {
-        ArrangementAction::Compact => canvas.arrange_selected_compact(gap),
-        ArrangementAction::Horizontal => canvas.arrange_selected_horizontal(gap),
-        ArrangementAction::Vertical => canvas.arrange_selected_vertical(gap),
+    let arranged = match layout {
+        ArrangeLayout::Compact => canvas.arrange_selected_compact(gap),
+        ArrangeLayout::Horizontal => canvas.arrange_selected_horizontal(gap),
+        ArrangeLayout::Vertical => canvas.arrange_selected_vertical(gap),
     };
 
     let noun = if arranged == 1 { "image" } else { "images" };
-    *status = match action {
-        ArrangementAction::Compact => format!("Compacted {arranged} {noun}"),
-        ArrangementAction::Horizontal => format!("Arranged {arranged} {noun} in a row"),
-        ArrangementAction::Vertical => format!("Arranged {arranged} {noun} in a column"),
+    *status = match layout {
+        ArrangeLayout::Compact => format!("Compacted {arranged} {noun}"),
+        ArrangeLayout::Horizontal => format!("Arranged {arranged} {noun} in a row"),
+        ArrangeLayout::Vertical => format!("Arranged {arranged} {noun} in a column"),
     };
 }
 

@@ -1,20 +1,26 @@
 //! Undo/redo over the document history, including board lifecycle replay.
 
+use crate::active_board::history::HistoryDirection;
 use eframe::egui;
 
 use super::SnappyRefApp;
 
 impl SnappyRefApp {
     pub(super) fn handle_history_shortcuts(&mut self, ctx: &egui::Context) {
-        // A focused text field owns Undo/Redo; board history must stay put.
-        if ctx.text_edit_focused() {
+        if !self.board_keyboard_input_allowed(ctx) {
             return;
         }
         let undo_requested = ctx.input(|input| {
-            input.modifiers.command && !input.modifiers.shift && input.key_pressed(egui::Key::Z)
+            input.modifiers.command
+                && !input.modifiers.alt
+                && !input.modifiers.shift
+                && input.key_pressed(egui::Key::Z)
         });
         let redo_requested = ctx.input(|input| {
-            input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::Z)
+            input.modifiers.command
+                && !input.modifiers.alt
+                && input.modifiers.shift
+                && input.key_pressed(egui::Key::Z)
         });
         if redo_requested {
             self.redo_document_history(ctx);
@@ -23,15 +29,28 @@ impl SnappyRefApp {
         }
     }
 
+    pub(super) fn replay_document_history(
+        &mut self,
+        ctx: &egui::Context,
+        direction: HistoryDirection,
+    ) -> Result<Option<String>, String> {
+        // An edit the app has not recorded yet is the newest Undo step.
+        self.record_pending_document_changes_history("Edit board");
+        match direction {
+            HistoryDirection::Backward => self.board_lifecycle().undo_document_history(ctx),
+            HistoryDirection::Forward => self.board_lifecycle().redo_document_history(ctx),
+        }
+    }
+
     pub(super) fn undo_document_history(&mut self, ctx: &egui::Context) {
-        match self.board_lifecycle().undo_document_history(ctx) {
+        match self.replay_document_history(ctx, HistoryDirection::Backward) {
             Ok(Some(status)) | Err(status) => self.status = status,
             Ok(None) => {}
         }
     }
 
     pub(super) fn redo_document_history(&mut self, ctx: &egui::Context) {
-        match self.board_lifecycle().redo_document_history(ctx) {
+        match self.replay_document_history(ctx, HistoryDirection::Forward) {
             Ok(Some(status)) | Err(status) => self.status = status,
             Ok(None) => {}
         }

@@ -22,7 +22,7 @@ use support::{
 
 use super::perf_scenario::{EmbeddingPhaseMarkers, ModelLoadTimingSummary};
 use super::{
-    ActiveModal, AppConfig, ArrangementAction, SnappyRefApp, UpdateFlow, apply_arrangement_action,
+    ActiveModal, AppConfig, ArrangeLayout, SnappyRefApp, UpdateFlow, apply_arrangement_action,
 };
 use crate::data::{
     Asset, CanvasAnnotationKind, CanvasBackground, CanvasStackItem, CanvasStrokeWidth,

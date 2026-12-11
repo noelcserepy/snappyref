@@ -462,8 +462,17 @@ impl BoardLifecycle<'_> {
     }
 
     pub(crate) fn create(&mut self) -> Result<String, String> {
+        let name = generated_board_name(self.editing.documents.summaries());
+        self.create_named(&name)
+    }
+
+    pub(crate) fn create_named(&mut self, name: &str) -> Result<String, String> {
         let library = self.library.ok_or("Storage unavailable")?;
-        let board = library.new_board(generated_board_name(self.editing.documents.summaries()));
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("\"name\" cannot be empty.".to_owned());
+        }
+        let board = library.new_board(trimmed.to_owned());
         let message = format!("Created {}", board.name);
         self.create_from_document(BoardDocumentSnapshot {
             board,
@@ -534,6 +543,15 @@ impl BoardLifecycle<'_> {
         Ok(Some("Renamed board".to_owned()))
     }
 
+    /// Deletion is allowed only while at least one other Board would remain.
+    pub(crate) fn can_delete_boards(boards: &[crate::data::BoardSummary]) -> bool {
+        Self::allows_delete(boards.len())
+    }
+
+    fn allows_delete(board_count: usize) -> bool {
+        board_count > 1
+    }
+
     /// A Board that is not in the catalog, including one already deleted, is an
     /// error and changes nothing. So is the last Board.
     pub(crate) fn delete(&mut self, ctx: &egui::Context, board_id: i64) -> Result<String, String> {
@@ -549,7 +567,7 @@ impl BoardLifecycle<'_> {
             .iter()
             .position(|id| *id == board_id)
             .ok_or("Board unavailable")?;
-        if board_ids.len() == 1 {
+        if !Self::allows_delete(board_ids.len()) {
             return Err("cannot delete the last board".to_owned());
         }
         let active_before = *self.active_board_id;

@@ -123,6 +123,7 @@ pub(crate) fn show_sidebar(
     canvas: &mut crate::canvas::CanvasState,
     boards: &[crate::data::BoardSummary],
     active_board_id: i64,
+    can_delete_boards: bool,
     about: &AboutView,
     semantic_search: &SemanticSearchSettingsStatus,
 ) -> SidebarRenderResult {
@@ -186,7 +187,8 @@ pub(crate) fn show_sidebar(
                 let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
                 match sidebar_tab {
                     SidebarTab::Boards => {
-                        result.board_action = boards::show(&mut body_ui, boards, active_board_id);
+                        result.board_action =
+                            boards::show(&mut body_ui, boards, active_board_id, can_delete_boards);
                     }
                     SidebarTab::Settings => {
                         settings::show(

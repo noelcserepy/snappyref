@@ -60,6 +60,8 @@ pub(super) fn render_sidebar_for_test(ctx: &egui::Context, app: &mut SnappyRefAp
         block_sidebar_input(ctx, sidebar_rect(screen_rect));
     }
     let board_summaries = app.board_editing.documents.summaries();
+    let can_delete_boards =
+        crate::active_board::lifecycle::BoardLifecycle::can_delete_boards(board_summaries);
     let about = app.updates.about_view();
     let semantic_search = app.semantic_search_settings_status();
     let sidebar_result = show_sidebar(
@@ -72,6 +74,7 @@ pub(super) fn render_sidebar_for_test(ctx: &egui::Context, app: &mut SnappyRefAp
         &mut app.canvas,
         board_summaries,
         app.active_board_id,
+        can_delete_boards,
         &about,
         &semantic_search,
     );

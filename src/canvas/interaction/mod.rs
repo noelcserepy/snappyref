@@ -287,14 +287,10 @@ pub(super) fn handle_input(
                             return;
                         }
                     } else {
-                        if state.interaction.editing_text_annotation_id.is_some() {
-                            state.finish_textbox_edit();
-                        }
                         let endpoint = hovered_endpoint
                             .filter(|(id, _)| *id == annotation_id)
                             .map(|(_, endpoint)| endpoint);
-                        state.interaction.selected_placement_ids.clear();
-                        state.interaction.selected_annotation_ids = vec![annotation_id];
+                        state.set_single_annotation_selection(annotation_id);
                         begin_annotation_drag(state, rect, annotation_id, pointer_pos, endpoint);
                         return;
                     }

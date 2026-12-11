@@ -723,3 +723,153 @@ fn image_edit_sizing_transfer_arrangement_and_order_have_concrete_effects() {
     assert_eq!(wide.asset_id(), Some(asset));
     assert_eq!(wide.state.geometry.scaled_size(), egui::vec2(120.0, 60.0));
 }
+
+#[test]
+fn set_settings_syncs_canvas_placement_gap_before_next_group_without_ui_frame() {
+    let root = TempRoot::new("snappyref-control-settings-sync");
+    let (mut app, ctx) = control_app(&root);
+
+    // Domain bounds clamp out-of-range inputs through WorkspaceSettings.
+    let clamped_high = call(
+        &mut app,
+        &ctx,
+        "set_settings",
+        json!({"placement_gap": 999, "rotation_snap": 360}),
+    )
+    .unwrap();
+    assert_eq!(clamped_high["placement_gap"], 128.0);
+    assert_eq!(clamped_high["rotation_snap"], 180.0);
+
+    let clamped_low = call(
+        &mut app,
+        &ctx,
+        "set_settings",
+        json!({"placement_gap": -12, "rotation_snap": -5}),
+    )
+    .unwrap();
+    assert_eq!(clamped_low["placement_gap"], 0.0);
+    assert_eq!(clamped_low["rotation_snap"], 0.0);
+
+    // Setting placement_gap to 28 immediately syncs CanvasState even without a ui() pass.
+    let updated = call(&mut app, &ctx, "set_settings", json!({"placement_gap": 28})).unwrap();
+    assert_eq!(updated["placement_gap"], 28.0);
+
+    let edited = call(
+        &mut app,
+        &ctx,
+        "edit_board",
+        json!({"edits": [
+            {"action": "add", "type": "rectangle", "x": 0, "y": 0, "width": 80, "height": 60, "ref": "a"},
+            {"action": "add", "type": "rectangle", "x": 120, "y": 0, "width": 80, "height": 60, "ref": "b"},
+            {"action": "group", "ids": ["$a", "$b"], "name": "Spaced"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(edited["groups"][0]["gap"], 28.0);
+    assert_eq!(edited["groups"][0]["padding"], 28.0);
+    assert_eq!(app.canvas.groups().len(), 1);
+    assert_eq!(app.canvas.groups()[0].gap, 28.0);
+    assert_eq!(app.canvas.groups()[0].padding, 28.0);
+    assert_eq!(app.canvas.groups()[0].layout.row_gap, 28.0);
+}
+
+#[test]
+fn edit_board_arrange_and_order_leave_user_group_selection_untouched() {
+    let root = TempRoot::new("snappyref-control-arrange-order-selection");
+    let (mut app, ctx) = control_app(&root);
+    let library = app.library.clone().unwrap();
+    let path = library
+        .store_rgba_image("sel-keep", &solid_rgba([20, 80, 160, 255], 80, 40), 80, 40)
+        .unwrap();
+    let asset = library
+        .register_original(&path, "image/png", 80, 40, 12_800, None)
+        .unwrap()
+        .id;
+    app.import_worker = Some(crate::image_preparation::ImagePrepWorker::controlled().0);
+
+    let setup = call(
+        &mut app,
+        &ctx,
+        "edit_board",
+        json!({"edits": [
+            {"action": "add", "type": "image", "asset": asset, "x": 0, "y": 0, "width": 100, "ref": "img_a"},
+            {"action": "add", "type": "image", "asset": asset, "x": 400, "y": 200, "width": 100, "ref": "img_b"},
+            {"action": "add", "type": "rectangle", "x": -300, "y": 0, "width": 80, "height": 60, "ref": "r1"},
+            {"action": "add", "type": "rectangle", "x": -200, "y": 0, "width": 80, "height": 60, "ref": "r2"},
+            {"action": "group", "ids": ["$r1", "$r2"], "name": "SelectedGroup", "ref": "grp"}
+        ]}),
+    )
+    .unwrap();
+    let img_a = setup["refs"]["img_a"].as_i64().unwrap();
+    let img_b = setup["refs"]["img_b"].as_i64().unwrap();
+    let r1 = setup["refs"]["r1"].as_i64().unwrap();
+    let r2 = setup["refs"]["r2"].as_i64().unwrap();
+    let grp = setup["refs"]["grp"].as_i64().unwrap();
+
+    // User selects the Group before MCP runs arrange and order on loose images.
+    app.canvas.select_group(grp);
+    assert_eq!(app.canvas.selected_group_ids(), vec![grp]);
+    assert_eq!(app.canvas.selected_annotation_ids(), vec![r1, r2]);
+    assert_eq!(app.canvas.selected_placement_ids(), Vec::<i64>::new());
+
+    // Direct CanvasState ID-addressed arrange and restack also never mutate selection.
+    let arranged_count = app.canvas.arrange_placements(
+        &[img_a, img_b],
+        crate::canvas::ArrangeLayout::Horizontal,
+        20.0,
+    );
+    assert_eq!(arranged_count, 2);
+    assert_eq!(
+        app.canvas
+            .placement_for_id(img_a)
+            .unwrap()
+            .state
+            .geometry
+            .center,
+        egui::pos2(190.0, 125.0)
+    );
+    assert_eq!(
+        app.canvas
+            .placement_for_id(img_b)
+            .unwrap()
+            .state
+            .geometry
+            .center,
+        egui::pos2(310.0, 125.0)
+    );
+    assert!(app.canvas.restack_items(
+        &[CanvasStackItem::Placement(img_b)],
+        crate::canvas::StackEnd::Front,
+    ));
+    assert_eq!(
+        app.canvas.canvas_stack_order().last().copied(),
+        Some(CanvasStackItem::Placement(img_b))
+    );
+    assert_eq!(app.canvas.selected_group_ids(), vec![grp]);
+    assert_eq!(app.canvas.selected_annotation_ids(), vec![r1, r2]);
+    assert_eq!(app.canvas.selected_placement_ids(), Vec::<i64>::new());
+
+    // Now invoke MCP edit_board arrange + order on [img_a, img_b].
+    let edited = call(
+        &mut app,
+        &ctx,
+        "edit_board",
+        json!({"edits": [
+            {"action": "arrange", "ids": [img_a, img_b], "layout": "column", "gap": 10},
+            {"action": "order", "ids": [img_a], "to": "front"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(edited["items"][0]["x"], 200.0);
+    assert_eq!(edited["items"][0]["y"], 70.0);
+    assert_eq!(edited["items"][1]["x"], 200.0);
+    assert_eq!(edited["items"][1]["y"], 130.0);
+    assert_eq!(
+        app.canvas.canvas_stack_order().last().copied(),
+        Some(CanvasStackItem::Placement(img_a))
+    );
+    // User's selected Group remains completely untouched.
+    assert_eq!(app.canvas.selected_group_ids(), vec![grp]);
+    assert_eq!(app.canvas.selected_annotation_ids(), vec![r1, r2]);
+    assert_eq!(app.canvas.selected_placement_ids(), Vec::<i64>::new());
+}

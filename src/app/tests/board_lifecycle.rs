@@ -97,6 +97,49 @@ fn debounced_canvas_persistence_defers_session_only_viewport_changes() {
 }
 
 #[test]
+fn full_app_frame_preserves_debounced_user_session_autosave() {
+    let root = TempRoot::new("snappyref-full-frame-session-autosave");
+    let library = Library::initialize(root.to_path_buf()).unwrap();
+    let mut app = test_app(Some(library.clone()));
+    app.load_user_session();
+    app.settings.semantic_search_first_launch_prompt_seen = true;
+    app.save_user_session();
+    app.flush_persistence();
+
+    let mut harness = app_full_harness(app);
+    harness
+        .state_mut()
+        .canvas
+        .apply_viewport_state(&crate::data::ViewportState {
+            camera_pan_x: 10.0,
+            camera_pan_y: 20.0,
+            camera_zoom: 1.75,
+            canvas_background: crate::data::CanvasBackground::Dots,
+        });
+    harness.step();
+
+    // Rendering the full frame (including sidebar delete eligibility) must not
+    // clear the pending debounced user-session save.
+    let pending = harness
+        .state_mut()
+        .pending_user_session_save
+        .as_mut()
+        .expect("full frame should keep pending debounced user-session save");
+    pending.save_at = Instant::now() - Duration::from_millis(1);
+    harness.step();
+    harness.state_mut().flush_persistence();
+
+    let persisted = library.load_user_session().unwrap();
+    assert_eq!(persisted.viewport.camera_pan_x, 10.0);
+    assert_eq!(persisted.viewport.camera_pan_y, 20.0);
+    assert_eq!(persisted.viewport.camera_zoom, 1.75);
+    assert_eq!(
+        persisted.viewport.canvas_background,
+        crate::data::CanvasBackground::Dots
+    );
+}
+
+#[test]
 fn cross_board_paste_creates_new_images_and_annotations_on_active_board() {
     let ctx = egui::Context::default();
     let root = TempRoot::new("snappyref-cross-board-paste");
@@ -1863,9 +1906,33 @@ fn deleting_last_board_is_rejected_and_cancel_preserves_content() {
     app.flush_persistence();
     assert_eq!(app.status, "cannot delete the last board");
     assert_eq!(app.active_board_id, board.id);
-    assert_eq!(library.list_boards().unwrap(), vec![board]);
-    app.create_and_switch_board(false);
-    assert_eq!(app.board_summaries().len(), 2);
+    assert_eq!(library.list_boards().unwrap(), vec![board.clone()]);
+
+    // The sidebar reflects BoardLifecycle's last-board eligibility rule end-to-end:
+    // Delete is hidden while only one board exists and appears once a second exists.
+    app.sidebar_open = true;
+    app.sidebar_tab = SidebarTab::Boards;
+    let mut harness = app_harness(app, render_sidebar_for_test);
+    let only_row_pos = harness
+        .get_by_label(&format!("Board {}", board.name))
+        .rect()
+        .center();
+    harness.hover_at(only_row_pos);
+    harness.step();
+    assert!(
+        harness
+            .query_by_label(&format!("Delete board {}", board.name))
+            .is_none()
+    );
+
+    harness.state_mut().create_and_switch_board(false);
+    harness.step();
+    assert_eq!(harness.state().board_summaries().len(), 2);
+    assert!(
+        harness
+            .query_by_label(&format!("Delete board {}", board.name))
+            .is_some()
+    );
 }
 
 #[test]
