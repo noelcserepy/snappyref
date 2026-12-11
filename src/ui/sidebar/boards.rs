@@ -21,6 +21,7 @@ pub(super) fn show(
     ui: &mut egui::Ui,
     boards: &[crate::data::BoardSummary],
     active_board_id: i64,
+    can_delete: bool,
 ) -> Option<SidebarBoardAction> {
     super::column(ui, 18.0, |ui| {
         ui.label(theme::editorial_caption("All boards"));
@@ -28,7 +29,6 @@ pub(super) fn show(
     let mut action = None;
     super::scroll(ui, "sidebar_boards_scroll", |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let can_delete = boards.len() > 1;
         for (index, summary) in boards.iter().enumerate() {
             let board = &summary.board;
             let row = board_row(
@@ -317,7 +317,7 @@ mod tests {
             .with_size(egui::vec2(card::WIDTH, 220.0))
             .build_ui_state(
                 move |ui, action| {
-                    if let Some(next) = show(ui, &single, 1) {
+                    if let Some(next) = show(ui, &single, 1, false) {
                         *action = Some(next);
                     }
                 },
@@ -341,7 +341,7 @@ mod tests {
             .with_size(egui::vec2(card::WIDTH, 220.0))
             .build_ui_state(
                 move |ui, action| {
-                    if let Some(next) = show(ui, &multiple, 1) {
+                    if let Some(next) = show(ui, &multiple, 1, true) {
                         *action = Some(next);
                     }
                 },

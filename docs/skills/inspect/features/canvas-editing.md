@@ -104,8 +104,7 @@ Preconditions:
   file, surviving originals, and a second P that keeps the links intact.
 - A drag needs held steps. The app waits 90 ms and a small distance before a
   move starts.
-- Q, W, E, the arrow keys, and ⇧⌘L need 2 or more images selected.
 - Selection shortcuts do nothing while a text field, modal, search overlay, or
-  group picker has focus. Undo, Redo, and paste check only for a modal.
+  group picker has focus.
 - Crop runs in the background. Step the harness until it finishes.
 - `inspect_world_to_screen` is only correct at the default pan and zoom.

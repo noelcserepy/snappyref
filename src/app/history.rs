@@ -7,8 +7,7 @@ use super::SnappyRefApp;
 
 impl SnappyRefApp {
     pub(super) fn handle_history_shortcuts(&mut self, ctx: &egui::Context) {
-        // A focused text field, search overlay, or group picker owns Undo/Redo.
-        if ctx.text_edit_focused() || self.search.is_open() || self.canvas.group_picker_open() {
+        if !self.board_keyboard_input_allowed(ctx) {
             return;
         }
         let undo_requested = ctx.input(|input| {

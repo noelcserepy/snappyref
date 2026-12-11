@@ -146,7 +146,7 @@ impl SnappyRefApp {
     }
 
     pub(super) fn handle_clipboard_paste(&mut self, ctx: &egui::Context, screen_rect: egui::Rect) {
-        if ctx.text_edit_focused() || self.search.is_open() || self.canvas.group_picker_open() {
+        if !self.board_keyboard_input_allowed(ctx) {
             return;
         }
         let paste_text = ctx.input(|input| {

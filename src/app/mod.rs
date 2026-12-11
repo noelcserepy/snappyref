@@ -496,6 +496,16 @@ impl SnappyRefApp {
         self.visible_modal().is_some()
     }
 
+    /// Single admission policy for board-level keyboard routes (history,
+    /// clipboard copy/paste, board shortcuts, and selection shortcuts):
+    /// modals, search, the group picker, and focused text fields own keyboard input.
+    pub(super) fn board_keyboard_input_allowed(&self, ctx: &egui::Context) -> bool {
+        !self.modal_open()
+            && !self.search.is_open()
+            && !self.canvas.group_picker_open()
+            && !ctx.text_edit_focused()
+    }
+
     fn should_block_sidebar_input(&self) -> bool {
         self.sidebar_open && self.modal_open()
     }
@@ -548,7 +558,7 @@ impl SnappyRefApp {
     }
 
     fn handle_clipboard_copy(&mut self, ctx: &egui::Context) {
-        if ctx.text_edit_focused() || self.search.is_open() || self.canvas.group_picker_open() {
+        if !self.board_keyboard_input_allowed(ctx) {
             return;
         }
         let copy_requested = ctx.input(|input| {
@@ -686,11 +696,7 @@ impl SnappyRefApp {
     }
 
     fn handle_selection_shortcuts(&mut self, ctx: &egui::Context, screen_rect: egui::Rect) {
-        if self.modal_open() || self.search.is_open() || self.canvas.group_picker_open() {
-            return;
-        }
-
-        if ctx.egui_wants_keyboard_input() {
+        if !self.board_keyboard_input_allowed(ctx) || ctx.egui_wants_keyboard_input() {
             return;
         }
 
@@ -836,11 +842,7 @@ impl SnappyRefApp {
     }
 
     fn handle_board_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.modal_open() || self.search.is_open() || self.canvas.group_picker_open() {
-            return;
-        }
-
-        if ctx.text_edit_focused() {
+        if !self.board_keyboard_input_allowed(ctx) {
             return;
         }
 
@@ -1201,21 +1203,16 @@ impl eframe::App for SnappyRefApp {
         ui.set_clip_rect(screen_rect);
         ui.expand_to_include_rect(screen_rect);
         // A dialog owns the keyboard: shortcuts must not change what it asks about.
-        let modal_open = self.modal_open();
-        if !modal_open {
-            self.handle_history_shortcuts(ui.ctx());
-        }
+        self.handle_history_shortcuts(ui.ctx());
         if self.drive_perf_scenario(ui.ctx(), screen_rect) {
             return;
         }
 
-        if !modal_open {
-            self.handle_clipboard_copy(ui.ctx());
-            self.handle_clipboard_paste(ui.ctx(), screen_rect);
-        }
+        self.handle_clipboard_copy(ui.ctx());
+        self.handle_clipboard_paste(ui.ctx(), screen_rect);
         self.handle_hovered_files(ui, screen_rect);
         self.handle_dropped_files(ui, screen_rect);
-        if !modal_open {
+        if !self.modal_open() {
             self.search.handle_shortcut(
                 ui.ctx(),
                 self.library.as_ref(),
@@ -1288,6 +1285,7 @@ impl eframe::App for SnappyRefApp {
         if let Some(error) = self.board_editing.persistence.take_error() {
             self.status = error;
         }
+        let can_delete_boards = self.board_lifecycle().can_delete_boards();
         let board_summaries = self.board_editing.documents.summaries();
         let about = self.updates.about_view();
         let semantic_search = self.semantic_search_settings_status();
@@ -1302,6 +1300,7 @@ impl eframe::App for SnappyRefApp {
             &mut self.canvas,
             board_summaries,
             self.active_board_id,
+            can_delete_boards,
             &about,
             &semantic_search,
         );

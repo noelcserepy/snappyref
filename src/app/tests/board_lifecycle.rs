@@ -1863,9 +1863,33 @@ fn deleting_last_board_is_rejected_and_cancel_preserves_content() {
     app.flush_persistence();
     assert_eq!(app.status, "cannot delete the last board");
     assert_eq!(app.active_board_id, board.id);
-    assert_eq!(library.list_boards().unwrap(), vec![board]);
-    app.create_and_switch_board(false);
-    assert_eq!(app.board_summaries().len(), 2);
+    assert_eq!(library.list_boards().unwrap(), vec![board.clone()]);
+
+    // The sidebar reflects BoardLifecycle's last-board eligibility rule end-to-end:
+    // Delete is hidden while only one board exists and appears once a second exists.
+    app.sidebar_open = true;
+    app.sidebar_tab = SidebarTab::Boards;
+    let mut harness = app_harness(app, render_sidebar_for_test);
+    let only_row_pos = harness
+        .get_by_label(&format!("Board {}", board.name))
+        .rect()
+        .center();
+    harness.hover_at(only_row_pos);
+    harness.step();
+    assert!(
+        harness
+            .query_by_label(&format!("Delete board {}", board.name))
+            .is_none()
+    );
+
+    harness.state_mut().create_and_switch_board(false);
+    harness.step();
+    assert_eq!(harness.state().board_summaries().len(), 2);
+    assert!(
+        harness
+            .query_by_label(&format!("Delete board {}", board.name))
+            .is_some()
+    );
 }
 
 #[test]

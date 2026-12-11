@@ -543,6 +543,15 @@ impl BoardLifecycle<'_> {
         Ok(Some("Renamed board".to_owned()))
     }
 
+    /// Deletion is allowed only while at least one other Board would remain.
+    pub(crate) fn can_delete_boards(&self) -> bool {
+        Self::allows_delete(self.editing.documents.summaries().len())
+    }
+
+    fn allows_delete(board_count: usize) -> bool {
+        board_count > 1
+    }
+
     /// A Board that is not in the catalog, including one already deleted, is an
     /// error and changes nothing. So is the last Board.
     pub(crate) fn delete(&mut self, ctx: &egui::Context, board_id: i64) -> Result<String, String> {
@@ -558,7 +567,7 @@ impl BoardLifecycle<'_> {
             .iter()
             .position(|id| *id == board_id)
             .ok_or("Board unavailable")?;
-        if board_ids.len() == 1 {
+        if !Self::allows_delete(board_ids.len()) {
             return Err("cannot delete the last board".to_owned());
         }
         let active_before = *self.active_board_id;
