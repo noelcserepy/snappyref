@@ -462,8 +462,17 @@ impl BoardLifecycle<'_> {
     }
 
     pub(crate) fn create(&mut self) -> Result<String, String> {
+        let name = generated_board_name(self.editing.documents.summaries());
+        self.create_named(&name)
+    }
+
+    pub(crate) fn create_named(&mut self, name: &str) -> Result<String, String> {
         let library = self.library.ok_or("Storage unavailable")?;
-        let board = library.new_board(generated_board_name(self.editing.documents.summaries()));
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("\"name\" cannot be empty.".to_owned());
+        }
+        let board = library.new_board(trimmed.to_owned());
         let message = format!("Created {}", board.name);
         self.create_from_document(BoardDocumentSnapshot {
             board,

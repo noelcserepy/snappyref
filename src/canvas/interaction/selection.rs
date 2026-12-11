@@ -14,9 +14,7 @@ pub(crate) fn open_context_menu_at_pointer(
         match hit {
             CanvasHit::Annotation(annotation_id) => {
                 if !state.is_annotation_selected(annotation_id) {
-                    state.finish_textbox_edit();
-                    state.interaction.selected_placement_ids.clear();
-                    state.interaction.selected_annotation_ids = vec![annotation_id];
+                    state.set_single_annotation_selection(annotation_id);
                 }
             }
             CanvasHit::Placement(placement_id) => {

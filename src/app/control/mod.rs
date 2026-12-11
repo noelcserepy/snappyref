@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 
 use super::SnappyRefApp;
 use super::dialogs::{ActiveModal, VisibleModal};
+use crate::active_board::history::HistoryDirection;
 use crate::control::{ControlReply, ControlServer, Responder};
-use crate::data::{AiControlAccess, CanvasBackground, PointerMode};
+use crate::data::{AiControlAccess, CanvasBackground, PointerMode, WorkspaceSettings};
 use crate::search::semantic::{LocalModelStoreStatus, SearchQueryResult};
 
 const NO_ANSWER: &str = "The user did not answer the confirmation in SnappyRef.";
@@ -378,14 +379,14 @@ impl SnappyRefApp {
             }
             "undo" | "redo" => {
                 arguments::<NoArguments>(input)?;
-                // An edit the app has not recorded yet is the newest Undo step.
-                self.record_pending_document_changes_history("Edit board");
-                let replayed = if tool == "undo" {
-                    self.board_lifecycle().undo_document_history(ctx)?
+                let direction = if tool == "undo" {
+                    HistoryDirection::Backward
                 } else {
-                    self.board_lifecycle().redo_document_history(ctx)?
+                    HistoryDirection::Forward
                 };
-                let status = replayed.ok_or_else(|| format!("Nothing to {tool}."))?;
+                let status = self
+                    .replay_document_history(ctx, direction)?
+                    .ok_or_else(|| format!("Nothing to {tool}."))?;
                 done(Ok(json!({"status": status, "open": self.active_board_id})))
             }
             "set_view" => done(self.control_set_view(ctx, input)),
@@ -443,16 +444,18 @@ impl SnappyRefApp {
                     always_on_top,
                     sidebar_open,
                 } = arguments(input)?;
-                let settings = &mut self.settings;
+                let always_on_top_before = self.settings.always_on_top;
                 if let Some(gap) = placement_gap {
-                    settings.placement_gap = gap.clamp(0.0, 128.0);
+                    self.settings.placement_gap = WorkspaceSettings::clamp_placement_gap(gap);
                 }
                 if let Some(snap) = rotation_snap {
-                    settings.rotation_snap_degrees = snap.clamp(0.0, 180.0);
+                    self.settings.rotation_snap_degrees =
+                        WorkspaceSettings::clamp_rotation_snap_degrees(snap);
                 }
-                settings.pointer_mode = pointer.unwrap_or(settings.pointer_mode);
+                self.settings.pointer_mode = pointer.unwrap_or(self.settings.pointer_mode);
+                self.settings.always_on_top = always_on_top.unwrap_or(self.settings.always_on_top);
                 self.sidebar_open = sidebar_open.unwrap_or(self.sidebar_open);
-                self.set_always_on_top(ctx, always_on_top.unwrap_or(self.settings.always_on_top));
+                self.apply_settings_side_effects(ctx, always_on_top_before);
                 self.save_user_session();
                 done(Ok(self.settings_json()))
             }
@@ -683,20 +686,7 @@ impl SnappyRefApp {
                 ))
             }
             (Some(name), None) => {
-                if name.trim().is_empty() {
-                    return Err("\"name\" cannot be empty.".to_owned());
-                }
-                let library = self.library.as_ref().ok_or("Storage unavailable")?;
-                let board = library.new_board(name.trim().to_owned());
-                self.board_lifecycle()
-                    .create_from_document(crate::data::BoardDocumentSnapshot {
-                        board,
-                        placements: Vec::new(),
-                        annotations: Vec::new(),
-                        groups: Vec::new(),
-                        stack_order: Vec::new(),
-                        viewport: Default::default(),
-                    })?;
+                self.board_lifecycle().create_named(&name)?;
                 Ok(Step::Done(self.open_board_json()))
             }
             (None, None) => {

@@ -49,7 +49,7 @@ fn compact_arrangement_action_uses_dense_compact_layout() {
 
     canvas.select_placements(&fixture.iter().map(|(id, _, _)| *id).collect::<Vec<_>>());
     let mut status = String::new();
-    apply_arrangement_action(&mut canvas, ArrangementAction::Compact, gap, &mut status);
+    apply_arrangement_action(&mut canvas, ArrangeLayout::Compact, gap, &mut status);
 
     let bounds = canvas.selected_bounds_world().unwrap();
     let arranged_area = bounds.width() * bounds.height();
@@ -1482,4 +1482,872 @@ fn url_batch_previews_use_balanced_layout_for_approximate_dimensions() {
             egui::pos2(-260.0, 680.0),
         ]
     );
+}
+
+#[test]
+fn rectangle_grouping_has_parity_across_context_menu_shortcuts_and_mcp() {
+    use crate::app::shortcuts::ContextMenuAction::{self, *};
+    let root = TempRoot::new("snappyref-rect-group-parity");
+    let library = Library::initialize(root.to_path_buf()).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = test_app(Some(library.clone()));
+    app.board_lifecycle().restore().unwrap();
+
+    let img_path = library
+        .store_rgba_image(
+            "rect-parity",
+            &solid_rgba([120, 80, 40, 255], 40, 40),
+            40,
+            40,
+        )
+        .unwrap();
+    let asset = library
+        .register_original(&img_path, "image/png", 40, 40, 6400, None)
+        .unwrap();
+    let placement = library
+        .fixture_placement(
+            app.active_board_id,
+            Placement::loaded(
+                PlacementState::new(
+                    library.allocate_document_id(),
+                    egui::pos2(-120.0, 0.0),
+                    1.0,
+                    0.0,
+                    0,
+                    false,
+                ),
+                asset,
+            ),
+        )
+        .unwrap();
+    let img_id = placement.state.id;
+    add_loaded_record(&mut app, &ctx, placement);
+
+    let line = library
+        .fixture_annotation(
+            CanvasAnnotationKind::Line,
+            egui::pos2(-40.0, -40.0),
+            egui::pos2(40.0, 40.0),
+            "",
+            CanvasTextSize::M,
+            CanvasStrokeWidth::M,
+            crate::data::CanvasAnnotationColor::Default,
+        )
+        .unwrap();
+    let line_id = line.id;
+    app.canvas.add_annotation(line);
+
+    let rect = library
+        .fixture_annotation(
+            CanvasAnnotationKind::Rectangle,
+            egui::pos2(80.0, -30.0),
+            egui::pos2(180.0, 50.0),
+            "",
+            CanvasTextSize::M,
+            CanvasStrokeWidth::M,
+            crate::data::CanvasAnnotationColor::Mint,
+        )
+        .unwrap();
+    let rect_id = rect.id;
+    app.canvas.add_annotation(rect);
+    app.persist_canvas_changes();
+    app.flush_persistence();
+
+    let enabled_actions = |app: &SnappyRefApp| {
+        app.context_menu_sections()
+            .into_iter()
+            .flatten()
+            .filter(|item| item.enabled)
+            .map(|item| item.action)
+            .collect::<Vec<_>>()
+    };
+
+    // Context menu enables Group & AddToGroup for Rectangle (alone, with Line, with Image),
+    // and disables both for Line alone.
+    for (placements, annotations, expected) in [
+        (
+            &[][..],
+            &[rect_id][..],
+            vec![
+                Copy,
+                Paste,
+                Duplicate,
+                DeleteFromBoard,
+                Group,
+                AddToGroup,
+                BringToFront,
+                SendToBack,
+            ],
+        ),
+        (
+            &[][..],
+            &[line_id][..],
+            vec![
+                Copy,
+                Paste,
+                Duplicate,
+                DeleteFromBoard,
+                BringToFront,
+                SendToBack,
+            ],
+        ),
+        (
+            &[][..],
+            &[line_id, rect_id][..],
+            vec![
+                Copy,
+                Paste,
+                Duplicate,
+                DeleteFromBoard,
+                Group,
+                AddToGroup,
+                BringToFront,
+                SendToBack,
+            ],
+        ),
+        (
+            &[img_id][..],
+            &[rect_id][..],
+            vec![
+                Copy,
+                Paste,
+                Duplicate,
+                DeleteFromBoard,
+                Group,
+                AddToGroup,
+                BringToFront,
+                SendToBack,
+                RemoveFromLibrary,
+            ],
+        ),
+    ] {
+        app.canvas.select_content(placements, annotations);
+        assert_eq!(
+            enabled_actions(&app),
+            expected,
+            "{placements:?} {annotations:?}"
+        );
+    }
+
+    // Executing ContextMenuAction::Group on a Rectangle creates a Group containing it.
+    app.canvas.select_content(&[], &[rect_id]);
+    app.handle_context_menu_action(ContextMenuAction::Group, &ctx, test_screen_rect());
+    assert_eq!(app.canvas.groups().len(), 1);
+    assert_eq!(app.canvas.groups()[0].members, vec![rect_id]);
+    app.ungroup_selection();
+    assert!(app.canvas.groups().is_empty());
+
+    // Cmd+G on a Rectangle creates a Group containing it; Cmd+G on a Line creates none.
+    app.canvas.select_content(&[], &[line_id]);
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::COMMAND, egui::Key::G),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    assert!(app.canvas.groups().is_empty());
+
+    app.canvas.select_content(&[], &[rect_id]);
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::COMMAND, egui::Key::G),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    assert_eq!(app.canvas.groups().len(), 1);
+    assert_eq!(app.canvas.groups()[0].members, vec![rect_id]);
+    app.ungroup_selection();
+
+    // Plain G opens the group picker for Rectangle and refuses Line with status feedback.
+    app.canvas.select_content(&[], &[line_id]);
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::NONE, egui::Key::G),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    assert!(!app.canvas.group_picker_open());
+    assert_eq!(
+        app.status,
+        "Only images, labels, and rectangles can join groups"
+    );
+
+    // MCP edit_board group accepts Rectangle and rejects Line.
+    let Err(line_err) = app.control_call(
+        &ctx,
+        "edit_board",
+        serde_json::json!({"edits": [{"action": "group", "ids": [line_id]}]}),
+    ) else {
+        panic!("expected MCP group to reject Line");
+    };
+    assert!(
+        line_err.contains("A group holds images, labels and rectangles"),
+        "{line_err}"
+    );
+    let Ok(crate::app::control::Step::Done(grouped)) = app.control_call(
+        &ctx,
+        "edit_board",
+        serde_json::json!({"edits": [{"action": "group", "ids": [rect_id], "name": "RectGroup"}]}),
+    ) else {
+        panic!("expected immediate edit_board result");
+    };
+    assert_eq!(grouped["groups"][0]["name"], "RectGroup");
+    assert_eq!(
+        grouped["groups"][0]["members"],
+        serde_json::json!([rect_id])
+    );
+
+    app.canvas.select_content(&[], &[rect_id]);
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::NONE, egui::Key::G),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    assert!(app.canvas.group_picker_open());
+}
+
+#[test]
+fn right_clicking_unselected_grouped_annotation_selects_its_group_and_enables_ungroup() {
+    use crate::app::shortcuts::ContextMenuAction;
+    let root = TempRoot::new("snappyref-context-click-grouped-annotation");
+    let library = Library::initialize(root.to_path_buf()).unwrap();
+    let img_path = library
+        .store_rgba_image(
+            "grouped-ctx",
+            &solid_rgba([60, 120, 180, 255], 60, 60),
+            60,
+            60,
+        )
+        .unwrap();
+    let asset = library
+        .register_original(&img_path, "image/png", 60, 60, 14_400, None)
+        .unwrap();
+    let mut app = test_app(Some(library.clone()));
+    app.board_lifecycle().restore().unwrap();
+
+    let p_a = library
+        .fixture_placement(
+            app.active_board_id,
+            Placement::loaded(
+                PlacementState::new(
+                    library.allocate_document_id(),
+                    egui::pos2(-280.0, 0.0),
+                    1.0,
+                    0.0,
+                    0,
+                    false,
+                ),
+                asset.clone(),
+            ),
+        )
+        .unwrap();
+    let p_b = library
+        .fixture_placement(
+            app.active_board_id,
+            Placement::loaded(
+                PlacementState::new(
+                    library.allocate_document_id(),
+                    egui::pos2(220.0, 0.0),
+                    1.0,
+                    0.0,
+                    1,
+                    false,
+                ),
+                asset,
+            ),
+        )
+        .unwrap();
+    let rect_a = library
+        .fixture_annotation(
+            CanvasAnnotationKind::Rectangle,
+            egui::pos2(-210.0, -30.0),
+            egui::pos2(-130.0, 30.0),
+            "",
+            CanvasTextSize::M,
+            CanvasStrokeWidth::M,
+            crate::data::CanvasAnnotationColor::Gold,
+        )
+        .unwrap();
+    let rect_b = library
+        .fixture_annotation(
+            CanvasAnnotationKind::Rectangle,
+            egui::pos2(290.0, -30.0),
+            egui::pos2(370.0, 30.0),
+            "",
+            CanvasTextSize::M,
+            CanvasStrokeWidth::M,
+            crate::data::CanvasAnnotationColor::Sky,
+        )
+        .unwrap();
+    let line = library
+        .fixture_annotation(
+            CanvasAnnotationKind::Line,
+            egui::pos2(-40.0, 200.0),
+            egui::pos2(40.0, 200.0),
+            "",
+            CanvasTextSize::M,
+            CanvasStrokeWidth::M,
+            crate::data::CanvasAnnotationColor::Coral,
+        )
+        .unwrap();
+    let (img_a, img_b, rect_a_id, rect_b_id, line_id) =
+        (p_a.state.id, p_b.state.id, rect_a.id, rect_b.id, line.id);
+
+    let mut harness = app_full_harness_with_startup(1.0 / 60.0, move |ctx| {
+        add_loaded_record(&mut app, ctx, p_a);
+        add_loaded_record(&mut app, ctx, p_b);
+        app.canvas.add_annotation(rect_a);
+        app.canvas.add_annotation(rect_b);
+        app.canvas.add_annotation(line);
+        app.canvas.select_content(&[img_a], &[rect_a_id]);
+        app.group_selection();
+        app.canvas.select_content(&[img_b], &[rect_b_id]);
+        app.group_selection();
+        app.persist_canvas_changes();
+        app
+    });
+    harness.set_size(egui::vec2(1280.0, 800.0));
+    harness.run_steps(4);
+
+    let group_a = harness.state().canvas.group_for_member(rect_a_id).unwrap();
+    let group_b = harness.state().canvas.group_for_member(rect_b_id).unwrap();
+    assert_ne!(group_a, group_b);
+
+    // Select Group A, then right-click the unselected grouped rectangle in Group B.
+    harness.state_mut().canvas.select_group(group_a);
+    assert_eq!(harness.state().canvas.selected_group_ids(), vec![group_a]);
+
+    let screen_rect = harness.ctx.viewport_rect();
+    let world_to_screen = |canvas: &crate::canvas::CanvasState, world: egui::Pos2| {
+        let vp = canvas.viewport_state();
+        screen_rect.center()
+            + egui::vec2(vp.camera_pan_x, vp.camera_pan_y)
+            + world.to_vec2() * vp.camera_zoom
+    };
+    let rect_b_edge = {
+        let canvas = &harness.state().canvas;
+        let ann = canvas.annotation_for_id(rect_b_id).unwrap();
+        let rect = egui::Rect::from_two_pos(ann.start(), ann.end());
+        // Unselected non-solid rectangles hit-test on their border.
+        world_to_screen(canvas, egui::pos2(rect.left(), rect.center().y))
+    };
+    harness.event(egui::Event::PointerMoved(rect_b_edge));
+    harness.event(egui::Event::PointerButton {
+        pos: rect_b_edge,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: rect_b_edge,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+
+    assert_eq!(harness.state().canvas.selected_group_ids(), vec![group_b]);
+    assert_eq!(harness.state().canvas.selected_placement_ids(), vec![img_b]);
+    assert_eq!(
+        harness.state().canvas.selected_annotation_ids(),
+        vec![rect_b_id]
+    );
+    let ungroup_enabled = harness
+        .state()
+        .context_menu_sections()
+        .into_iter()
+        .flatten()
+        .find(|item| item.action == ContextMenuAction::Ungroup)
+        .unwrap()
+        .enabled;
+    assert!(ungroup_enabled);
+
+    // Ungrouping via the context menu dissolves Group B while keeping Group A intact.
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .handle_context_menu_action(ContextMenuAction::Ungroup, &ctx, screen_rect);
+    harness.state_mut().context_menu_pos = None;
+    let remaining_groups = harness
+        .state()
+        .canvas
+        .groups()
+        .iter()
+        .map(|g| g.id)
+        .collect::<Vec<_>>();
+    assert_eq!(remaining_groups, vec![group_a]);
+
+    // Selecting a loose Line while Group A is selected clears Group A from selection.
+    harness.state_mut().canvas.select_group(group_a);
+    let line_screen = {
+        let canvas = &harness.state().canvas;
+        let ann = canvas.annotation_for_id(line_id).unwrap();
+        world_to_screen(canvas, ann.start().lerp(ann.end(), 0.5))
+    };
+    harness.event(egui::Event::PointerMoved(line_screen));
+    harness.event(egui::Event::PointerButton {
+        pos: line_screen,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: line_screen,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert_eq!(
+        harness.state().canvas.selected_group_ids(),
+        Vec::<i64>::new()
+    );
+    assert_eq!(
+        harness.state().canvas.selected_annotation_ids(),
+        vec![line_id]
+    );
+}
+
+#[test]
+fn loading_failed_and_mixed_selections_gate_search_pivot_and_library_remove() {
+    use crate::app::shortcuts::ContextMenuAction::*;
+    let ctx = egui::Context::default();
+    let mut app = test_app(None);
+
+    let loaded = test_loaded_item(1, 1);
+    let loaded_asset_id = loaded.placement.require_loaded_asset().id;
+    app.canvas.add_prepared_placement_image(&ctx, loaded);
+
+    let mut loading_state = PlacementState::new(2, egui::pos2(160.0, 0.0), 1.0, 0.0, 1, false);
+    loading_state.geometry.size = egui::vec2(120.0, 90.0);
+    let loading = Placement {
+        state: loading_state,
+        content: crate::data::PlacementContent::Loading {
+            source: crate::data::ContentResolutionSource::ExternalPath {
+                path: "/tmp/pending-image.png".to_owned(),
+            },
+            status_message: None,
+        },
+        lifecycle: crate::data::PlacementLifecycle::Committed,
+    };
+    app.canvas.add_unresolved_placement(loading);
+
+    let mut failed_state = PlacementState::new(3, egui::pos2(320.0, 0.0), 1.0, 0.0, 2, false);
+    failed_state.geometry.size = egui::vec2(120.0, 90.0);
+    let failed = Placement {
+        state: failed_state,
+        content: crate::data::PlacementContent::Failed {
+            source: Some(crate::data::ContentResolutionSource::ExternalUrl {
+                url: "https://example.com/missing.png".to_owned(),
+            }),
+            message: "404".to_owned(),
+            recoverable: false,
+        },
+        lifecycle: crate::data::PlacementLifecycle::Committed,
+    };
+    app.canvas.add_unresolved_placement(failed);
+
+    app.canvas
+        .add_annotation(crate::data::CanvasAnnotation::new(
+            21,
+            CanvasAnnotationKind::Rectangle,
+            egui::pos2(10.0, 120.0),
+            egui::pos2(90.0, 180.0),
+            String::new(),
+            CanvasTextSize::M,
+            CanvasStrokeWidth::M,
+            crate::data::CanvasAnnotationColor::Default,
+            false,
+        ));
+
+    let enabled_actions = |app: &SnappyRefApp| {
+        app.context_menu_sections()
+            .into_iter()
+            .flatten()
+            .filter(|item| item.enabled)
+            .map(|item| item.action)
+            .collect::<Vec<_>>()
+    };
+
+    let base_groupable = vec![
+        Copy,
+        Paste,
+        Duplicate,
+        DeleteFromBoard,
+        Group,
+        AddToGroup,
+        BringToFront,
+        SendToBack,
+    ];
+
+    // Positive case: single loaded image enables SearchUsingImage + RemoveFromLibrary
+    // and pivots Cmd+F search on its asset.
+    app.canvas.select_content(&[1], &[]);
+    let mut expected_loaded = base_groupable.clone();
+    expected_loaded.extend([SearchUsingImage, RemoveFromLibrary]);
+    assert_eq!(enabled_actions(&app), expected_loaded);
+    app.request_selected_assets_library_remove();
+    assert_eq!(
+        app.active_modal,
+        Some(ActiveModal::RemoveLibraryAssets {
+            asset_ids: vec![loaded_asset_id],
+        })
+    );
+    app.active_modal = None;
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::COMMAND, egui::Key::F),
+        |ui| {
+            app.search.handle_shortcut(
+                ui.ctx(),
+                app.library.as_ref(),
+                &mut app.canvas,
+                &mut app.status,
+                app.settings.canvas_image_max_side,
+            );
+        },
+    );
+    assert_eq!(
+        app.search.overlay.image_pivot.as_ref().map(|p| p.asset_id),
+        Some(loaded_asset_id)
+    );
+    app.search.close_overlay();
+
+    // Loading and failed placements disable both SearchUsingImage and RemoveFromLibrary.
+    for placement_id in [2, 3] {
+        app.canvas.select_content(&[placement_id], &[]);
+        assert_eq!(enabled_actions(&app), base_groupable, "id {placement_id}");
+        app.request_selected_assets_library_remove();
+        assert_eq!(app.active_modal, None, "id {placement_id}");
+    }
+
+    // 1 loaded image + 1 annotation disables SearchUsingImage and leaves Cmd+F without a pivot.
+    app.canvas.select_content(&[1], &[21]);
+    let mut expected_mixed = base_groupable;
+    expected_mixed.push(RemoveFromLibrary);
+    assert_eq!(enabled_actions(&app), expected_mixed);
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::COMMAND, egui::Key::F),
+        |ui| {
+            app.search.handle_shortcut(
+                ui.ctx(),
+                app.library.as_ref(),
+                &mut app.canvas,
+                &mut app.status,
+                app.settings.canvas_image_max_side,
+            );
+        },
+    );
+    assert_eq!(app.search.overlay.image_pivot, None);
+}
+
+#[test]
+fn keyboard_undo_flushes_pending_canvas_edits_before_replaying() {
+    let root = TempRoot::new("snappyref-keyboard-undo-flush");
+    let library = Library::initialize(root.to_path_buf()).unwrap();
+    let ctx = egui::Context::default();
+    let active_board_id = library.load_user_session().unwrap().active_board_id;
+
+    let img_path = library
+        .store_rgba_image(
+            "undo-flush",
+            &solid_rgba([200, 90, 40, 255], 60, 40),
+            60,
+            40,
+        )
+        .unwrap();
+    let asset = library
+        .register_original(&img_path, "image/png", 60, 40, 9600, None)
+        .unwrap();
+    let placement = library
+        .fixture_placement(
+            active_board_id,
+            Placement::loaded(
+                PlacementState::new(
+                    library.allocate_document_id(),
+                    egui::pos2(100.0, 200.0),
+                    1.0,
+                    0.0,
+                    0,
+                    false,
+                ),
+                asset,
+            ),
+        )
+        .unwrap();
+    let id = placement.state.id;
+    let mut app = test_app(Some(library.clone()));
+    app.board_lifecycle().restore().unwrap();
+    add_loaded_record(&mut app, &ctx, placement);
+    app.persist_canvas_changes();
+    app.flush_persistence();
+
+    // Mutate the placement directly on canvas without persisting yet (pending dirty edit).
+    let mut moved = app.canvas.placement_for_id(id).unwrap().state.geometry;
+    moved.center = egui::pos2(340.0, 260.0);
+    app.canvas.set_rect_item_geometry(id, moved);
+    assert_eq!(
+        app.canvas
+            .placement_for_id(id)
+            .unwrap()
+            .state
+            .geometry
+            .center,
+        egui::pos2(340.0, 260.0)
+    );
+
+    // Keyboard Cmd+Z must flush the pending move and undo it back to (100, 200).
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::COMMAND, egui::Key::Z),
+        |ui| app.handle_history_shortcuts(ui.ctx()),
+    );
+    assert_eq!(
+        app.canvas
+            .placement_for_id(id)
+            .unwrap()
+            .state
+            .geometry
+            .center,
+        egui::pos2(100.0, 200.0)
+    );
+    assert_eq!(app.status, "Undid Edit board");
+
+    // Keyboard Cmd+Shift+Z redoes back to (340, 260).
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Z,
+        ),
+        |ui| app.handle_history_shortcuts(ui.ctx()),
+    );
+    assert_eq!(
+        app.canvas
+            .placement_for_id(id)
+            .unwrap()
+            .state
+            .geometry
+            .center,
+        egui::pos2(340.0, 260.0)
+    );
+    assert_eq!(app.status, "Redid Edit board");
+}
+
+#[test]
+fn clipboard_and_alt_modifier_shortcuts_respect_focus_and_modifier_guards() {
+    let root = TempRoot::new("snappyref-shortcut-guards");
+    let library = Library::initialize(root.to_path_buf()).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = test_app(Some(library.clone()));
+    app.board_lifecycle().restore().unwrap();
+
+    let img_path = library
+        .store_rgba_image("guard", &solid_rgba([40, 140, 220, 255], 80, 60), 80, 60)
+        .unwrap();
+    let asset = library
+        .register_original(&img_path, "image/png", 80, 60, 19_200, None)
+        .unwrap();
+    let p1 = library
+        .fixture_placement(
+            app.active_board_id,
+            Placement::loaded(
+                PlacementState::new(
+                    library.allocate_document_id(),
+                    egui::pos2(0.0, 0.0),
+                    1.0,
+                    0.0,
+                    0,
+                    false,
+                ),
+                asset.clone(),
+            ),
+        )
+        .unwrap();
+    let p2 = library
+        .fixture_placement(
+            app.active_board_id,
+            Placement::loaded(
+                PlacementState::new(
+                    library.allocate_document_id(),
+                    egui::pos2(300.0, 40.0),
+                    1.0,
+                    0.0,
+                    1,
+                    false,
+                ),
+                asset,
+            ),
+        )
+        .unwrap();
+    let (id1, id2) = (p1.state.id, p2.state.id);
+    add_loaded_record(&mut app, &ctx, p1);
+    add_loaded_record(&mut app, &ctx, p2);
+    app.persist_canvas_changes();
+    app.flush_persistence();
+
+    // Build a valid internal clipboard paste JSON for a label annotation so Event::Paste
+    // exercises paste without touching the OS clipboard.
+    let paste_json = serde_json::json!({
+        "kind": "snappyref-board-items",
+        "source_center_x": 0.0,
+        "source_center_y": 0.0,
+        "items": [],
+        "annotations": [{
+            "kind": "textbox",
+            "start_x": 0.0,
+            "start_y": 0.0,
+            "end_x": 120.0,
+            "end_y": 32.0,
+            "text": "pasted note",
+            "text_size": "m",
+            "stroke_width": "m",
+            "color": "default",
+            "fill": "none"
+        }]
+    })
+    .to_string();
+
+    let paste_event = || egui::RawInput {
+        events: vec![egui::Event::Paste(paste_json.clone())],
+        ..Default::default()
+    };
+    let copy_event = || egui::RawInput {
+        events: vec![egui::Event::Copy],
+        ..Default::default()
+    };
+
+    // Guard 1: search overlay open blocks clipboard copy and paste.
+    app.canvas.select_content(&[id1], &[]);
+    app.status.clear();
+    app.search.overlay.open = true;
+    crate::ui::test_frame::run_ui(&ctx, copy_event(), |ui| {
+        app.handle_clipboard_copy(ui.ctx());
+    });
+    assert_eq!(app.status, "");
+    crate::ui::test_frame::run_ui(&ctx, paste_event(), |ui| {
+        app.handle_clipboard_paste(ui.ctx(), test_screen_rect());
+    });
+    assert!(app.canvas.annotations().is_empty());
+    app.search.close_overlay();
+
+    // Guard 2: focused text edit blocks clipboard copy and paste.
+    let mut draft = String::from("editing");
+    let field_id = egui::Id::new("guard-text-field");
+    crate::ui::test_frame::run_ui(&ctx, Default::default(), |ui| {
+        let resp = ui.add(egui::TextEdit::singleline(&mut draft).id(field_id));
+        resp.request_focus();
+    });
+    crate::ui::test_frame::run_ui(&ctx, copy_event(), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut draft).id(field_id));
+        assert!(ui.ctx().text_edit_focused());
+        app.handle_clipboard_copy(ui.ctx());
+    });
+    assert_eq!(app.status, "");
+    crate::ui::test_frame::run_ui(&ctx, paste_event(), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut draft).id(field_id));
+        assert!(ui.ctx().text_edit_focused());
+        app.handle_clipboard_paste(ui.ctx(), test_screen_rect());
+    });
+    assert!(app.canvas.annotations().is_empty());
+    ctx.memory_mut(|m| m.surrender_focus(field_id));
+
+    // Positive case: unfocused paste adds the annotation onto the board,
+    // and unfocused copy runs on the selection.
+    crate::ui::test_frame::run_ui(&ctx, paste_event(), |ui| {
+        assert!(!ui.ctx().text_edit_focused());
+        app.handle_clipboard_paste(ui.ctx(), test_screen_rect());
+    });
+    assert_eq!(
+        app.canvas
+            .annotations()
+            .iter()
+            .map(|a| a.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["pasted note"]
+    );
+    let pasted_note_id = app.canvas.annotations()[0].id;
+    app.canvas.select_content(&[], &[pasted_note_id]);
+    app.status.clear();
+    crate::ui::test_frame::run_ui(&ctx, copy_event(), |ui| {
+        assert!(!ui.ctx().text_edit_focused());
+        app.handle_clipboard_copy(ui.ctx());
+    });
+    assert_eq!(app.status, "Copied 1 item");
+
+    // Alt+Q must not arrange; plain Q must arrange.
+    app.canvas.select_content(&[id1, id2], &[]);
+    app.status.clear();
+    let before_positions = [id1, id2].map(|id| {
+        app.canvas
+            .placement_for_id(id)
+            .unwrap()
+            .state
+            .geometry
+            .center
+    });
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::ALT, egui::Key::Q),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    assert_eq!(
+        [id1, id2].map(|id| {
+            app.canvas
+                .placement_for_id(id)
+                .unwrap()
+                .state
+                .geometry
+                .center
+        }),
+        before_positions
+    );
+    assert_eq!(app.status, "");
+
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::NONE, egui::Key::Q),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    assert_eq!(app.status, "Compacted 2 images");
+    assert_ne!(
+        [id1, id2].map(|id| {
+            app.canvas
+                .placement_for_id(id)
+                .unwrap()
+                .state
+                .geometry
+                .center
+        }),
+        before_positions
+    );
+
+    // Alt+Cmd+D must not duplicate; plain Cmd+D must duplicate.
+    let ids_before_dup = app.canvas.all_placement_ids();
+    assert_eq!(ids_before_dup, vec![id1, id2]);
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(
+            egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+            egui::Key::D,
+        ),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    assert_eq!(app.canvas.all_placement_ids(), vec![id1, id2]);
+
+    crate::ui::test_frame::run_ui(
+        &ctx,
+        key_press_input(egui::Modifiers::COMMAND, egui::Key::D),
+        |ui| app.handle_selection_shortcuts(ui.ctx(), test_screen_rect()),
+    );
+    let mut ids_after_dup = app.canvas.all_placement_ids();
+    ids_after_dup.sort();
+    let mut selected_dups = app.canvas.selected_placement_ids();
+    selected_dups.sort();
+    assert_eq!(ids_after_dup.len(), 4);
+    assert!(ids_after_dup.contains(&id1));
+    assert!(ids_after_dup.contains(&id2));
+    assert_eq!(selected_dups.len(), 2);
+    assert!(selected_dups.iter().all(|id| *id != id1 && *id != id2));
+    assert_eq!(app.status, "Duplicated 2 items");
 }

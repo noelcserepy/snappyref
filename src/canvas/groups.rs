@@ -109,8 +109,7 @@ impl CanvasState {
     }
 
     pub fn create_group(&mut self, id: GroupId) -> Result<Option<GroupId>, String> {
-        let mut selected = self.selected_placement_ids();
-        selected.extend(self.selected_annotation_ids());
+        let selected = self.selected_group_eligible_ids();
         self.create_named_group(id, format!("Group {}", self.groups().len() + 1), &selected)
     }
     pub(crate) fn create_named_group(
@@ -125,6 +124,7 @@ impl CanvasState {
         }
         let Some(bounds) = selected
             .iter()
+            .filter(|&&m| self.is_group_eligible(m))
             .filter_map(|&m| self.group_member_geometry(m))
             .map(|r| r.visual_bounds())
             .reduce(|a, b| a.union(b))
@@ -428,12 +428,7 @@ impl CanvasState {
         self.interaction.group_picker.is_some()
     }
     pub fn open_group_picker(&mut self, create_id: GroupId) -> bool {
-        let members: Vec<_> = self
-            .selected_placement_ids()
-            .into_iter()
-            .chain(self.selected_annotation_ids())
-            .filter(|&id| self.group_member_geometry(id).is_some())
-            .collect();
+        let members = self.selected_group_eligible_ids();
         if members.is_empty() {
             return false;
         }

@@ -531,11 +531,7 @@ fn selected_image_pivot(
     library: Option<&Library>,
     canvas: &CanvasState,
 ) -> Option<ImageSearchPivot> {
-    let selected = canvas.selected_placement_ids();
-    if selected.len() != 1 {
-        return None;
-    }
-    let asset_id = canvas.placement_for_id(selected[0])?.loaded_asset()?.id;
+    let asset_id = canvas.selected_search_pivot_asset_id()?;
     let asset_preview_path = library
         .map(|library| library.asset_search_preview_paths_for_assets(&[asset_id]))
         .and_then(|mut paths| paths.remove(&asset_id));

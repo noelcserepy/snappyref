@@ -19,6 +19,7 @@ use crate::data::{
     CanvasBackground, CanvasImageLod, CanvasTextSize, RectGeometry, SegmentGeometry,
 };
 use crate::placement::arrangement::PlacementArrangementInput;
+pub(crate) use document::{ArrangeLayout, StackEnd};
 use eframe::egui;
 pub(crate) use interaction::focus_framing;
 use interaction::{

@@ -1,13 +1,7 @@
 use eframe::egui;
 
+use crate::canvas::ArrangeLayout;
 use crate::ui::shortcut::{Key, Shortcut};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ArrangementAction {
-    Compact,
-    Horizontal,
-    Vertical,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SupportedShortcutAction {
@@ -18,7 +12,7 @@ pub(super) enum SupportedShortcutAction {
     ToggleSidebar,
     ToggleAlwaysOnTop,
     FocusSelection,
-    Arrange(ArrangementAction),
+    Arrange(ArrangeLayout),
     ApplyDefaultAverageArea,
     AverageSelectionArea,
     DedupeLibrary,
@@ -289,7 +283,7 @@ pub(crate) const LAYOUT_AND_HISTORY_SHORTCUTS: &[SupportedShortcut] = &[
             command: false,
             shift: false,
         }),
-        shortcut_action: Some(SupportedShortcutAction::Arrange(ArrangementAction::Compact)),
+        shortcut_action: Some(SupportedShortcutAction::Arrange(ArrangeLayout::Compact)),
     },
     SupportedShortcut {
         action: "Row arrange",
@@ -299,9 +293,7 @@ pub(crate) const LAYOUT_AND_HISTORY_SHORTCUTS: &[SupportedShortcut] = &[
             command: false,
             shift: false,
         }),
-        shortcut_action: Some(SupportedShortcutAction::Arrange(
-            ArrangementAction::Horizontal,
-        )),
+        shortcut_action: Some(SupportedShortcutAction::Arrange(ArrangeLayout::Horizontal)),
     },
     SupportedShortcut {
         action: "Column arrange",
@@ -311,9 +303,7 @@ pub(crate) const LAYOUT_AND_HISTORY_SHORTCUTS: &[SupportedShortcut] = &[
             command: false,
             shift: false,
         }),
-        shortcut_action: Some(SupportedShortcutAction::Arrange(
-            ArrangementAction::Vertical,
-        )),
+        shortcut_action: Some(SupportedShortcutAction::Arrange(ArrangeLayout::Vertical)),
     },
     SupportedShortcut {
         action: "Directional settle arrange",
@@ -361,7 +351,8 @@ pub(crate) const LAYOUT_AND_HISTORY_SHORTCUTS: &[SupportedShortcut] = &[
 
 pub(super) fn shortcut_pressed(ctx: &egui::Context, binding: ShortcutBinding) -> bool {
     ctx.input(|input| {
-        input.modifiers.command == binding.command
+        !input.modifiers.alt
+            && input.modifiers.command == binding.command
             && input.modifiers.shift == binding.shift
             && input.key_pressed(binding.key)
     })

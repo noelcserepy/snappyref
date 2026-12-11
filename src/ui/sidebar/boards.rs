@@ -28,6 +28,7 @@ pub(super) fn show(
     let mut action = None;
     super::scroll(ui, "sidebar_boards_scroll", |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let can_delete = boards.len() > 1;
         for (index, summary) in boards.iter().enumerate() {
             let board = &summary.board;
             let row = board_row(
@@ -37,6 +38,7 @@ pub(super) fn show(
                 summary.placement_count,
                 board.id == active_board_id,
                 BOARD_DIGITS.get(index).copied(),
+                can_delete,
             );
             action = action.take().or(row);
         }
@@ -57,6 +59,7 @@ fn board_row(
     count: usize,
     active: bool,
     digit: Option<Key>,
+    can_delete: bool,
 ) -> Option<SidebarBoardAction> {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), ROW_HEIGHT),
@@ -93,23 +96,26 @@ fn board_row(
 
     let detail = FontId::proportional(theme::TYPE_DETAIL);
     let trailing = egui::pos2(rect.right() - TRAILING_X, rect.center().y);
-    let delete_rect = Align2::RIGHT_CENTER.anchor_size(
-        trailing + egui::vec2(4.0, 0.0),
-        egui::vec2(48.0, ROW_HEIGHT - 6.0),
-    );
-    let delete = ui.interact(
-        delete_rect,
-        ui.id().with(("board-delete", id)),
-        egui::Sense::click(),
-    );
-    delete.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            format!("Delete board {name}"),
-        )
+    let delete = can_delete.then(|| {
+        let delete_rect = Align2::RIGHT_CENTER.anchor_size(
+            trailing + egui::vec2(4.0, 0.0),
+            egui::vec2(48.0, ROW_HEIGHT - 6.0),
+        );
+        let response = ui.interact(
+            delete_rect,
+            ui.id().with(("board-delete", id)),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                format!("Delete board {name}"),
+            )
+        });
+        response
     });
-    let trailing_rect = if hot {
+    let trailing_rect = if let Some(delete) = delete.as_ref().filter(|_| hot) {
         let ink = if delete.hovered() {
             theme::DESTRUCTIVE
         } else {
@@ -196,7 +202,7 @@ fn board_row(
         );
     }
 
-    if delete.clicked() {
+    if delete.is_some_and(|response| response.clicked()) {
         Some(SidebarBoardAction::RequestDelete(id))
     } else if let Some(name) = renamed {
         Some(SidebarBoardAction::Rename(id, name))
@@ -259,7 +265,7 @@ mod tests {
             .build_ui_state(
                 |ui, action| {
                     if let Some(submitted) =
-                        board_row(ui, 1, "My Board", 0, true, Some(BOARD_DIGITS[0]))
+                        board_row(ui, 1, "My Board", 0, true, Some(BOARD_DIGITS[0]), true)
                     {
                         *action = Some(submitted);
                     }
@@ -294,6 +300,63 @@ mod tests {
         assert_eq!(
             *harness.state(),
             Some(SidebarBoardAction::Rename(1, "References".to_owned()))
+        );
+    }
+
+    #[test]
+    fn boards_sidebar_hides_delete_for_single_board_and_shows_it_for_multiple_boards() {
+        let board = |id, name: &str| crate::data::BoardSummary {
+            board: crate::data::Board {
+                id,
+                name: name.to_owned(),
+            },
+            placement_count: 0,
+        };
+        let single = vec![board(1, "My Board")];
+        let mut single_harness = Harness::builder()
+            .with_size(egui::vec2(card::WIDTH, 220.0))
+            .build_ui_state(
+                move |ui, action| {
+                    if let Some(next) = show(ui, &single, 1) {
+                        *action = Some(next);
+                    }
+                },
+                None,
+            );
+        let single_pos = single_harness
+            .get_by_label("Board My Board")
+            .rect()
+            .center();
+        single_harness.hover_at(single_pos);
+        single_harness.step();
+        assert!(single_harness.query_by_label("Board My Board").is_some());
+        assert!(
+            single_harness
+                .query_by_label("Delete board My Board")
+                .is_none()
+        );
+
+        let multiple = vec![board(1, "My Board"), board(2, "Second")];
+        let mut multi_harness = Harness::builder()
+            .with_size(egui::vec2(card::WIDTH, 220.0))
+            .build_ui_state(
+                move |ui, action| {
+                    if let Some(next) = show(ui, &multiple, 1) {
+                        *action = Some(next);
+                    }
+                },
+                None,
+            );
+        assert!(
+            multi_harness
+                .query_by_label("Delete board My Board")
+                .is_some()
+        );
+        multi_harness.get_by_label("Delete board Second").click();
+        multi_harness.step();
+        assert_eq!(
+            *multi_harness.state(),
+            Some(SidebarBoardAction::RequestDelete(2))
         );
     }
 }

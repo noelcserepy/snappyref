@@ -94,17 +94,10 @@ impl SnappyRefApp {
     /// The menu's rows in order, split where a separator falls: board edits,
     /// grouping, stacking, then the library.
     pub(super) fn context_menu_sections(&self) -> [Vec<ContextMenuItem>; 4] {
-        let selected_item_count = self.canvas.selected_placement_ids().len();
-        let selected_annotation_count = self.canvas.selected_annotation_ids().len();
         let has_selection = self.canvas.has_selection();
-        let has_selected_image = selected_item_count > 0;
-        let has_group_member = has_selected_image
-            || self.canvas.selected_annotation_ids().iter().any(|&id| {
-                self.canvas
-                    .annotation_for_id(id)
-                    .is_some_and(|a| a.kind == crate::data::CanvasAnnotationKind::Textbox)
-            });
-        let exactly_one_image_only = selected_item_count == 1 && selected_annotation_count == 0;
+        let has_group_member = self.canvas.has_selected_group_eligible_item();
+        let has_search_pivot = self.canvas.selected_search_pivot_asset_id().is_some();
+        let has_removable_asset = !self.canvas.selected_removable_asset_ids().is_empty();
         let item = |action, label, shortcut, enabled| ContextMenuItem {
             action,
             label,
@@ -178,13 +171,13 @@ impl SnappyRefApp {
                     ContextMenuAction::SearchUsingImage,
                     "Search using image",
                     Some(shortcuts::SEARCH_IMAGES),
-                    exactly_one_image_only,
+                    has_search_pivot,
                 ),
                 item(
                     ContextMenuAction::RemoveFromLibrary,
                     "Remove from library…",
                     None,
-                    has_selected_image,
+                    has_removable_asset,
                 ),
             ],
         ]

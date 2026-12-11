@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::describe;
 use crate::app::SnappyRefApp;
-use crate::canvas::CanvasState;
+use crate::canvas::{ArrangeLayout, CanvasState, StackEnd};
 use crate::data::{
     CanvasAnnotationColor, CanvasAnnotationGeometry, CanvasAnnotationKind, CanvasRectangleFill,
     CanvasStrokeWidth, CanvasTextSize, Group, GroupFlow, Placement, WorkspaceSettings,
@@ -60,7 +60,9 @@ struct Edit {
     flow: Option<GroupFlow>,
     gap: Option<f32>,
     padding: Option<f32>,
-    layout: Option<Layout>,
+    #[serde(default, deserialize_with = "arrange_layout")]
+    layout: Option<ArrangeLayout>,
+    #[serde(default, deserialize_with = "stack_end")]
     to: Option<StackEnd>,
 }
 
@@ -89,21 +91,6 @@ enum Kind {
     /// Made by the group action, never by add.
     #[serde(skip)]
     Group,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Layout {
-    Row,
-    Column,
-    Compact,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum StackEnd {
-    Front,
-    Back,
 }
 
 /// An id, or `"$name"` for what an earlier edit in the call made.
@@ -169,6 +156,31 @@ fn flow<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GroupFlow>, D::Error> 
                 .find(|flow| flow.as_str().to_lowercase() == word)
         },
         "wrap, row, column, free",
+    )
+}
+
+fn arrange_layout<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ArrangeLayout>, D::Error> {
+    word(
+        d,
+        |word| match word {
+            "row" => Some(ArrangeLayout::Horizontal),
+            "column" => Some(ArrangeLayout::Vertical),
+            "compact" => Some(ArrangeLayout::Compact),
+            _ => None,
+        },
+        "row, column, compact",
+    )
+}
+
+fn stack_end<'de, D: Deserializer<'de>>(d: D) -> Result<Option<StackEnd>, D::Error> {
+    word(
+        d,
+        |word| match word {
+            "front" => Some(StackEnd::Front),
+            "back" => Some(StackEnd::Back),
+            _ => None,
+        },
+        "front, back",
     )
 }
 
@@ -310,8 +322,14 @@ impl Checked {
             Some((target, kind)) => Err(format!("{takes}. {target} is {}.", kind.noun())),
             None => Ok(()),
         };
-        let members = [Kind::Image, Kind::Label, Kind::Rectangle];
         let in_groups = "A group holds images, labels and rectangles";
+        let only_group_eligible = || match kinds.iter().find(|(target, kind)| match target {
+            Target::Id(id) => !canvas.is_group_eligible(*id),
+            Target::Ref(_) => !matches!(kind, Kind::Image | Kind::Label | Kind::Rectangle),
+        }) {
+            Some((target, kind)) => Err(format!("{in_groups}. {target} is {}.", kind.noun())),
+            None => Ok(()),
+        };
         if let Some(group) = &edit.group
             && self.kind(canvas, group)? != Kind::Group
         {
@@ -368,7 +386,7 @@ impl Checked {
                     &["ids"],
                     &["name", "flow", "gap", "padding", "ref"],
                 )?;
-                only(&members, in_groups)?;
+                only_group_eligible()?;
                 self.define(edit, Kind::Group)
             }
             Action::Ungroup => {
@@ -377,11 +395,11 @@ impl Checked {
             }
             Action::AddToGroup => {
                 fields(raw, "add_to_group", &["group", "ids"], &[])?;
-                only(&members, in_groups)
+                only_group_eligible()
             }
             Action::RemoveFromGroup => {
                 fields(raw, "remove_from_group", &["ids"], &[])?;
-                only(&members, in_groups)
+                only_group_eligible()
             }
             Action::Arrange => {
                 fields(raw, "arrange", &["ids", "layout"], &["gap"])?;
@@ -569,27 +587,23 @@ impl Batch<'_> {
                 }
             }
             Action::Arrange => {
+                let layout = edit.layout.ok_or("arrange needs \"layout\".")?;
                 let gap = edit.gap.unwrap_or(self.settings.placement_gap);
-                self.canvas.select_content(&ids, &[]);
-                match edit.layout {
-                    Some(Layout::Row) => self.canvas.arrange_selected_horizontal(gap),
-                    Some(Layout::Column) => self.canvas.arrange_selected_vertical(gap),
-                    Some(Layout::Compact) => self.canvas.arrange_selected_compact(gap),
-                    None => return Err("arrange needs \"layout\".".to_owned()),
-                };
+                self.canvas.arrange_placements(&ids, layout, gap);
                 self.touched.extend(ids);
             }
             Action::Order => {
+                let end = edit.to.ok_or("order needs \"to\".")?;
                 let items = ids
                     .iter()
                     .flat_map(|&id| self.group(id).map_or(vec![id], |group| group.members))
                     .collect::<Vec<_>>();
-                self.canvas.select_content(&items, &items);
-                match edit.to {
-                    Some(StackEnd::Front) => self.canvas.bring_selection_to_front(),
-                    Some(StackEnd::Back) => self.canvas.send_selection_to_back(),
-                    None => return Err("order needs \"to\".".to_owned()),
-                };
+                let stack_items = items
+                    .iter()
+                    .copied()
+                    .filter_map(|id| self.canvas.stack_item_for_id(id))
+                    .collect::<Vec<_>>();
+                self.canvas.restack_items(&stack_items, end);
                 self.touched.extend(items);
             }
         }
@@ -855,7 +869,7 @@ impl SnappyRefApp {
         self.record_pending_document_changes_history("Edit board");
         let library = self.library.as_ref().ok_or("Storage unavailable")?;
         let (settings, image_loading_available) = (&self.settings, self.import_worker.is_some());
-        // arrange and order borrow the selection.
+        // Direct edits preserve the user's selection across group/label creation and rollback.
         let selection = self.canvas.selection();
         let mut batch = Batch {
             ctx,
