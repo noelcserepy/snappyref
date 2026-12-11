@@ -254,9 +254,7 @@ impl SnappyRefApp {
     }
 
     /// Creates one loading placement at an exact center and reserves its
-    /// content resolution. Used where the caller already knows where the
-    /// placement goes (perf scenarios, tests); interactive imports go through
-    /// `enqueue_import_sources`, which plans layout for the batch.
+    /// content resolution.
     pub(super) fn reserve_import(
         &mut self,
         dimensions: Option<(u32, u32)>,

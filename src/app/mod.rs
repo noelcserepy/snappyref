@@ -493,7 +493,7 @@ impl SnappyRefApp {
     }
 
     fn modal_open(&self) -> bool {
-        self.active_modal.is_some() || self.should_show_semantic_search_first_launch_prompt()
+        self.visible_modal().is_some()
     }
 
     fn should_block_sidebar_input(&self) -> bool {

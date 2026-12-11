@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::SnappyRefApp;
-use super::dialogs::ActiveModal;
+use super::dialogs::{ActiveModal, VisibleModal};
 use crate::control::{ControlReply, ControlServer, Responder};
 use crate::data::{AiControlAccess, CanvasBackground, PointerMode};
 use crate::search::semantic::{LocalModelStoreStatus, SearchQueryResult};
@@ -899,21 +899,21 @@ impl SnappyRefApp {
     }
 
     fn confirm_open(&self, confirm: &Confirm) -> bool {
-        match confirm {
-            Confirm::LibraryRemove(_) => {
-                matches!(
-                    self.active_modal,
-                    Some(ActiveModal::RemoveLibraryAssets { .. })
-                )
-            }
-            Confirm::SearchModelRemove => {
-                matches!(self.active_modal, Some(ActiveModal::RemoveSemanticSearch))
-            }
-            Confirm::SearchModelInstall => {
-                self.active_modal.is_none()
-                    && self.should_show_semantic_search_first_launch_prompt()
-            }
-        }
+        matches!(
+            (confirm, self.visible_modal()),
+            (
+                Confirm::LibraryRemove(_),
+                Some(VisibleModal::Explicit(
+                    ActiveModal::RemoveLibraryAssets { .. }
+                )),
+            ) | (
+                Confirm::SearchModelRemove,
+                Some(VisibleModal::Explicit(ActiveModal::RemoveSemanticSearch)),
+            ) | (
+                Confirm::SearchModelInstall,
+                Some(VisibleModal::EnableSemanticSearch),
+            )
+        )
     }
 
     /// Reads the outcome from app state once no dialog is open.
