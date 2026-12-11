@@ -95,3 +95,60 @@ impl SearchSelection {
         self.replace(index);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SearchSelection, SearchSelectionMode};
+
+    #[test]
+    fn result_selection_toggles_additive_indices() {
+        let mut selection = SearchSelection::default();
+
+        selection.update(1, SearchSelectionMode::Replace);
+        assert_eq!(selection.selected(), &[1]);
+
+        selection.update(3, SearchSelectionMode::Toggle);
+        assert_eq!(selection.selected(), &[1, 3]);
+
+        selection.update(1, SearchSelectionMode::Toggle);
+        assert_eq!(selection.selected(), &[3]);
+    }
+
+    #[test]
+    fn selection_lead_stays_selected() {
+        let mut selection = SearchSelection::default();
+
+        selection.update(1, SearchSelectionMode::Replace);
+        assert_eq!(selection.lead(), Some(1));
+
+        selection.update(3, SearchSelectionMode::Range);
+        assert_eq!(selection.lead(), Some(3));
+        assert!(selection.contains(3));
+
+        selection.update(3, SearchSelectionMode::Toggle);
+        assert_eq!(selection.lead(), Some(1));
+        assert!(selection.contains(1));
+    }
+
+    #[test]
+    fn result_selection_range_keeps_anchor_when_contracting() {
+        let mut selection = SearchSelection::default();
+
+        selection.update(2, SearchSelectionMode::Replace);
+        selection.update(5, SearchSelectionMode::Range);
+        selection.update(3, SearchSelectionMode::Range);
+
+        assert_eq!(selection.selected(), &[2, 3]);
+        assert_eq!(selection.lead(), Some(3));
+    }
+
+    #[test]
+    fn initial_result_becomes_range_anchor() {
+        let mut selection = SearchSelection::default();
+
+        selection.select_initial(5);
+        selection.update(3, SearchSelectionMode::Range);
+
+        assert_eq!(selection.selected(), &[0, 1, 2, 3]);
+    }
+}
